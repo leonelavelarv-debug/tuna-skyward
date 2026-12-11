@@ -1,0 +1,22 @@
+# nunca subir datos de Nintendo ni productos del cocinado o del traductor
+*.iso
+*.rvz
+*.wbfs
+*.gcz
+*.wia
+*.pak
+*.pak.tmp
+*.pak.report.json
+*.dol
+*.rel
+*.arc
+*.LZ
+*.lz
+rel_slots.json
+MAP_rels.txt
+ss_hle_SOUE01.json
+Assets/
+build*/
+__pycache__/
+tuna-work/
+third_party/

@@ -1,0 +1,15 @@
+{
+  "name": "The Legend of Zelda: Skyward Sword",
+  "ids": ["SOU?01"],
+  "pak_name": "skyward.pak",
+  "stub_textures": false,
+  "notes": "Perfil de la fase 1 (docs/ARQUITECTURA.md). Los escenarios son U8 dentro de LZ (*.arc.LZ): se descomprimen, se cocinan las texturas TEX0/TPL y vuelven a guardarse como LZ de solo literales (el juego elige el descompresor por la extensión). Stubs apagados hasta que la GPU de Tuna del runtime recompilado lea TUNATXK1 (fase 3); con ellos apagados el archivo queda idéntico al original salvo la compresión. rels.arc es código: se guarda tal cual (lo usa tools/rel_prelink.py en la PC).",
+  "rules": [
+    {"match": "rels.arc|*.rel|*.str", "action": "store"},
+    {"match": "*.thp", "action": "movie", "keep_original": true},
+    {"match": "*.ast|*.brstm|*.dsp", "action": "audio_stream", "keep_original": true},
+    {"match": "*.arc|*.arc.lz|*.lz|*.szs", "action": "archive", "keep_yaz0": false},
+    {"match": "*.brres|*.tpl|*.bti", "action": "texture_container"},
+    {"match": "*", "action": "store"}
+  ]
+}

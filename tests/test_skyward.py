@@ -1,0 +1,322 @@
+"""Pruebas de la base de Skyward Sword (sin datos de Nintendo): LZ10/LZ11, U8,
+TEX0/PLT0 de BRRES, cocinado de un *.arc.LZ, pre-enlazado de RELs y el plan
+de sustituciones."""
+import json
+import os
+import random
+import struct
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from tunacook import cook, gxtex, lz, texscan, u8  # noqa: E402
+from tunacook.common import path_key  # noqa: E402
+from tunacook.pak import PakReader  # noqa: E402
+import rel_prelink  # noqa: E402
+import ss_inventario  # noqa: E402
+
+rnd = random.Random(7)
+
+
+def lz11_encode(ops, size):
+    """ops: ('lit', bytes) | ('ref', dist, cnt). Codifica cada forma de LZ11 a mano."""
+    out = bytearray(bytes((0x11, size & 0xFF, size >> 8 & 0xFF, size >> 16 & 0xFF)))
+    tokens = []
+    for op in ops:
+        if op[0] == "lit":
+            tokens += [(False, bytes([b])) for b in op[1]]
+        else:
+            _, dist, cnt = op
+            d = dist - 1
+            if cnt <= 0x10:
+                t = bytes(((cnt - 1) << 4 | d >> 8, d & 0xFF))
+            elif cnt <= 0x110:
+                c = cnt - 0x11
+                t = bytes((c >> 4, (c & 0xF) << 4 | d >> 8, d & 0xFF))
+            else:
+                c = cnt - 0x111
+                t = bytes((0x10 | c >> 12, c >> 4 & 0xFF, (c & 0xF) << 4 | d >> 8, d & 0xFF))
+            tokens.append((True, t))
+    for i in range(0, len(tokens), 8):
+        grp = tokens[i:i + 8]
+        out.append(sum(1 << (7 - j) for j, (ref, _) in enumerate(grp) if ref))
+        for _, t in grp:
+            out += t
+    return bytes(out)
+
+
+def brres(subfiles):
+    """subfiles: [(carpeta, nombre, bytes del subarchivo con su encabezado)].
+    Escribe los offsets relativos como lo hace nw4r (grupo -> subarchivo)."""
+    folders = {}
+    for folder, name, blob in subfiles:
+        folders.setdefault(folder, []).append((name, blob))
+    out = bytearray(0x10)
+    root = len(out)
+    out += b"root" + bytes(4)
+    groups = []  # (offset del grupo, [(nombre, offset destino absoluto)])
+
+    def new_group(n):
+        g = len(out)
+        out.extend(bytes(8 + (n + 1) * 16))
+        struct.pack_into(">II", out, g, 8 + (n + 1) * 16, n)
+        return g
+
+    rg = new_group(len(folders))
+    fgroups = {f: new_group(len(v)) for f, v in folders.items()}
+    groups.append((rg, [(f, fgroups[f]) for f in folders]))
+    name_fixups = []
+    for f, items in folders.items():
+        targets = []
+        for name, blob in items:
+            while len(out) % 32:
+                out.append(0)
+            o = len(out)
+            out += blob
+            targets.append((name, o))
+            name_fixups.append((o, name))
+        groups.append((fgroups[f], targets))
+    strings = {}
+    for name in [n for _, items in groups for n, _ in items]:
+        if name not in strings:
+            out += struct.pack(">I", len(name))
+            strings[name] = len(out)
+            out += name.encode() + b"\0"
+            while len(out) % 4:
+                out.append(0)
+    for g, items in groups:
+        for i, (name, target) in enumerate(items, start=1):
+            struct.pack_into(">ii", out, g + 8 + i * 16 + 8, strings[name] - g, target - g)
+    for sub, name in name_fixups:
+        struct.pack_into(">i", out, sub + 0x14, strings[name] - sub)
+    struct.pack_into(">4sHHIHH", out, 0, b"bres", 0xFEFF, 0, len(out), root, 1)
+    struct.pack_into(">I", out, root + 4, len(out) - root)
+    return bytes(out)
+
+
+def tex0(fmt, w, h, data):
+    hdr = bytearray(0x40)
+    struct.pack_into(">4sIIiiiIHHII", hdr, 0, b"TEX0", 0x40 + len(data), 3, 0, 0x40, 0,
+                     1 if fmt in gxtex.PALETTED else 0, w, h, fmt, 1)
+    return bytes(hdr) + data
+
+
+def plt0(fmt, colors):
+    hdr = bytearray(0x40)
+    struct.pack_into(">4sIIiiiIH", hdr, 0, b"PLT0", 0x40 + len(colors), 3, 0, 0x40, 0, fmt, len(colors) // 2)
+    return bytes(hdr) + colors
+
+
+def make_brres():
+    i8 = bytes(rnd.randrange(256) for _ in range(32))            # I8 8x4
+    c8 = bytes(rnd.randrange(16) for _ in range(32))             # C8 8x4, índices < 16
+    pal = b"".join(struct.pack(">H", rnd.randrange(65536)) for _ in range(16))  # RGB565
+    return brres([("Textures(NW4R)", "suelo", tex0(gxtex.I8, 8, 4, i8)),
+                  ("Textures(NW4R)", "hierba", tex0(gxtex.C8, 8, 4, c8)),
+                  ("Palettes(NW4R)", "hierba", plt0(1, pal))])
+
+
+# ------------------------------------------------------------------ REL --
+def make_rel(mid, text, data, bss, relocs, prolog=(0, 0)):
+    """relocs: {módulo: [(sección, offset, tipo, sección destino, addend)]}"""
+    nsec = 4
+    hdr = 0x4C
+    sec_off = hdr
+    pos = sec_off + nsec * 8
+    pos = (pos + 31) & ~31
+    text_off = pos
+    pos += len(text)
+    pos = (pos + 7) & ~7
+    data_off = pos
+    pos += len(data)
+    imp_off = (pos + 3) & ~3
+    imp = bytearray()
+    rel_blob = bytearray()
+    rel_start = imp_off + len(relocs) * 8
+    for module, lst in relocs.items():
+        imp += struct.pack(">II", module, rel_start + len(rel_blob))
+        cur_sec, cur = None, 0
+        for sec, off, typ, tsec, add in sorted(lst):
+            if sec != cur_sec:
+                rel_blob += struct.pack(">HBBI", 0, 202, sec, 0)
+                cur_sec, cur = sec, 0
+            rel_blob += struct.pack(">HBBI", off - cur, typ, tsec, add)
+            cur = off
+        rel_blob += struct.pack(">HBBI", 0, 203, 0, 0)
+    out = bytearray(rel_start + len(rel_blob))
+    struct.pack_into(">12I", out, 0, mid, 0, 0, nsec, sec_off, 0, 0, 3, bss, rel_start, imp_off, len(imp))
+    out[0x30:0x34] = bytes((prolog[0], 0, 0, 0))
+    struct.pack_into(">3I", out, 0x34, prolog[1], 0, 0)
+    struct.pack_into(">III", out, 0x40, 32, 8, 0)
+    secs = [(0, 0), (text_off | 1, len(text)), (data_off, len(data)), (0, bss)]
+    for i, (o, s) in enumerate(secs):
+        struct.pack_into(">II", out, sec_off + i * 8, o, s)
+    out[text_off:text_off + len(text)] = text
+    out[data_off:data_off + len(data)] = data
+    out[imp_off:imp_off + len(imp)] = imp
+    out[rel_start:] = rel_blob
+    return bytes(out)
+
+
+def make_dol():
+    d = bytearray(0x100)
+    offs, addrs, sizes = [0] * 18, [0] * 18, [0] * 18
+    offs[0], addrs[0], sizes[0] = 0x100, 0x80004000, 0x200
+    offs[7], addrs[7], sizes[7] = 0x300, 0x80300000, 0x20
+    d += bytes(0x220)
+    struct.pack_into(">18I", d, 0, *offs)
+    struct.pack_into(">18I", d, 0x48, *addrs)
+    struct.pack_into(">18I", d, 0x90, *sizes)
+    struct.pack_into(">3I", d, 0xD8, 0x80400000, 0x100, 0x80004000)
+    return bytes(d)
+
+
+def dol_read(dol, addr, n):
+    offs = struct.unpack_from(">18I", dol, 0)
+    addrs = struct.unpack_from(">18I", dol, 0x48)
+    sizes = struct.unpack_from(">18I", dol, 0x90)
+    for o, a, s in zip(offs, addrs, sizes):
+        if s and a <= addr and addr + n <= a + s:
+            return dol[o + addr - a:o + addr - a + n]
+    raise KeyError(hex(addr))
+
+
+def bl_target(word, at):
+    d = word & 0x03FFFFFC
+    if d & 0x02000000:
+        d -= 0x04000000
+    return (at + d) & 0xFFFFFFFF
+
+
+class Skyward(unittest.TestCase):
+    def test_lz10(self):
+        for data in (b"", b"abc", bytes(rnd.randrange(4) for _ in range(5000)),
+                     b"skyward sword " * 300 + bytes(range(256))):
+            self.assertEqual(lz.decompress(lz.compress_lz10(data)) if data else b"", data)
+            if data:
+                self.assertEqual(lz.decompress(lz.compress_store(data)), data)
+                self.assertTrue(lz.is_lz(lz.compress_store(data)))
+
+    def test_lz11_tres_formas(self):
+        expect = bytearray(b"ABCD")
+        ops = [("lit", b"ABCD")]
+        for dist, cnt in ((4, 5), (3, 0x20), (8, 0x200)):
+            ops.append(("ref", dist, cnt))
+            for _ in range(cnt):
+                expect.append(expect[-dist])
+        ops.append(("lit", b"Z"))
+        expect += b"Z"
+        self.assertEqual(lz.decompress(lz11_encode(ops, len(expect))), bytes(expect))
+
+    def test_u8(self):
+        files = {"g3d/stage.brres": b"x" * 40, "g3d/obj/a.bin": b"hola", "dat/b.bin": bytes(range(70)),
+                 "raiz.txt": b"r"}
+        arc = u8.parse(u8.build(files))
+        got = {f.path: arc.get(f) for f in arc.files}
+        self.assertEqual(got, files)
+        f = [x for x in arc.files if x.path == "g3d/obj/a.bin"][0]
+        arc.put(f, b"adio")
+        self.assertEqual(u8.parse(bytes(arc.data)).get(f), b"adio")
+        with self.assertRaises(ValueError):
+            arc.put(f, b"no cabe")
+
+    def test_tex0_plt0(self):
+        b = make_brres()
+        refs = texscan.scan("stage.brres", b)
+        self.assertEqual(sorted(r.origin for r in refs), ["stage.brres#hierba", "stage.brres#suelo"])
+        c8 = [r for r in refs if r.fmt == gxtex.C8][0]
+        self.assertEqual((c8.w, c8.h, c8.tlut_count, c8.tlut_fmt), (8, 4, 16, 1))
+        img = gxtex.decode(b[c8.data_off:], c8.fmt, c8.w, c8.h,
+                           gxtex.decode_tlut(b[c8.tlut_off:], c8.tlut_fmt, c8.tlut_count))
+        self.assertEqual(img.shape, (4, 8, 4))
+        # stub en el sitio de los datos de la textura
+        buf = bytearray(b)
+        out = cook.cook_textures("stage.brres", buf, cook.load_json("profiles", "rg35xxh"), stub=True)
+        self.assertEqual(len([o for o in out if o[0]]), 2)
+        for r in refs:
+            self.assertEqual(bytes(buf[r.data_off:r.data_off + 8]), cook.STUB_MAGIC)
+
+    def test_cocinado_arc_lz(self):
+        stage = u8.build({"g3d/stage.brres": make_brres(), "dat/otra.bin": b"\x10\0\0\0nada"})
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "files", "Stage", "F000"))
+            os.makedirs(os.path.join(tmp, "sys"))
+            p = os.path.join(tmp, "files", "Stage", "F000", "F000_stg_l0.arc.LZ")
+            with open(p, "wb") as fh:
+                fh.write(lz.compress_lz10(stage))
+            with open(os.path.join(tmp, "files", "rels.arc"), "wb") as fh:
+                fh.write(u8.build({"rels/d_a_testNP.rel": b"\0" * 64}))
+            pak = os.path.join(tmp, "skyward.pak")
+            rep = cook.cook(tmp, pak, "SOUE01", jobs=1)
+            self.assertEqual(rep["recipe"], "The Legend of Zelda: Skyward Sword")
+            self.assertEqual(len(rep["textures"]), 2, rep["errors"])
+            r = PakReader(pak)
+            self.addCleanup(r.fh.close)
+            got = r.read(path_key("Stage/F000/F000_stg_l0.arc.LZ"))
+            self.assertTrue(lz.is_lz(got))
+            self.assertEqual(lz.decompress(got), stage)  # sin stubs: idéntico salvo la compresión
+            self.assertEqual(r.read(path_key("rels.arc"))[:4], b"\x55\xaa\x38\x2d")
+
+    def _rels(self):
+        nop = 0x60000000
+        text_a = struct.pack(">4I", 0x48000001, 0x3C600000, 0x38630000, 0x4E800020)
+        rel_a = make_rel(5, text_a, bytes(8), 16, {
+            5: [(1, 6, 6, 2, 4), (1, 10, 4, 2, 4), (2, 0, 1, 1, 12)],
+            0: [(1, 0, 10, 0, 0x80004100), (2, 4, 1, 0, 0x80300010)]}, prolog=(1, 12))
+        text_b = struct.pack(">2I", 0x48000001, nop)
+        rel_b = make_rel(6, text_b, bytes(4), 0, {5: [(1, 0, 10, 1, 0), (2, 0, 1, 2, 0)]})
+        return [rel_prelink.Rel("d_a_aNP", rel_a), rel_prelink.Rel("d_a_bNP", rel_b)]
+
+    def test_rel_prelink(self):
+        dol, slots, _ = rel_prelink.prelink(make_dol(), self._rels(), 0x81800000, 0x82400000)
+        mods = {m["nombre"]: m for m in slots["modulos"]}
+        sec = {n: {s["indice"]: int(s["dir"], 16) for s in m["secciones"]} for n, m in mods.items()}
+        ta, da, tb, db = sec["d_a_aNP"][1], sec["d_a_aNP"][2], sec["d_a_bNP"][1], sec["d_a_bNP"][2]
+        self.assertEqual(ta, 0x81800000)
+        self.assertEqual(tb, 0x81800020)
+        self.assertGreaterEqual(da, int(slots["codigo_hasta"], 16))
+        w = struct.unpack(">4I", dol_read(dol, ta, 16))
+        self.assertEqual(bl_target(w[0], ta), 0x80004100)                   # bl al DOL
+        hi, lo = w[1] & 0xFFFF, w[2] & 0xFFFF
+        self.assertEqual(((hi << 16) + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xFFFFFFFF, da + 4)
+        self.assertEqual(struct.unpack(">2I", dol_read(dol, da, 8)), (ta + 12, 0x80300010))
+        self.assertEqual(bl_target(struct.unpack(">I", dol_read(dol, tb, 4))[0], tb), ta)  # entre módulos
+        self.assertEqual(struct.unpack(">I", dol_read(dol, db, 4))[0], da)
+        self.assertEqual(mods["d_a_aNP"]["prolog"], f"{ta + 12:08X}")
+        self.assertEqual([b["tam"] for b in mods["d_a_aNP"]["bss"]], [16])
+        hdr = dol_read(dol, int(mods["d_a_aNP"]["encabezado"], 16), 0x4C + 32)
+        self.assertEqual(struct.unpack_from(">II", hdr, 0x4C + 8), (ta | 1, 16))  # sección enlazada
+        self.assertEqual(slots["estadisticas"]["bl_al_dol"], 1)
+        self.assertEqual(slots["estadisticas"]["bl_entre_modulos"], 1)
+        with self.assertRaises(rel_prelink.RelError):  # en MEM2 los bl no llegan al DOL
+            rel_prelink.prelink(make_dol(), self._rels(), 0x93000000, 0x93800000)
+
+    def test_rel_desde_rels_arc_lz(self):
+        rels = self._rels()
+        arc = u8.build({f"rels/{r.name}.rel": bytes(r.data) for r in rels})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "rels.arc")
+            with open(p, "wb") as fh:
+                fh.write(lz.compress_lz10(arc))
+            self.assertEqual(sorted(r.name for r in rel_prelink.load_rels(p)), ["d_a_aNP", "d_a_bNP"])
+
+    def test_plan(self):
+        plan = ss_inventario.Plan(os.path.join(ROOT, "tools", "ss_hle_plan.json"))
+        cases = {("revolution/gx/GXGeometry.c", "GXBegin"): "tuna_gx",
+                 ("PowerPC_EABI_Support/MSL/MSL_C/PPC_EABI/mem.c", "memcpy"): "tuna_math",
+                 ("d/d_dylink.cpp", "do_link__20DynamicModuleControlFv"): "tuna_rel",
+                 ("egg/gfx/eggPostEffectBase.cpp", "draw__Q23EGG14PostEffectBaseFff"): "tuna_post",
+                 ("revolution/bte/gki_buffer.c", "GKI_init"): "-",
+                 ("d/a/d_a_player.cpp", "execute__9daPlayerFv"): "juego",
+                 ("nw4r/g3d/g3d_draw.cpp", "DrawResMdlLoop"): "nw4r/egg"}
+        for (path, name), mod in cases.items():
+            self.assertEqual(plan.classify(path, name)["modulo"], mod, name)
+        self.assertEqual(plan.gx_class("GXCallDisplayList"), "listas de display")
+        self.assertEqual(plan.gx_class("GXSetTevOrder"), "estado (registros BP/CP/XF directos)")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

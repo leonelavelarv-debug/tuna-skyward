@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Pruebas sin datos de Nintendo. Con third_party/ss también regenera el inventario.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+python3 skyward.py --help > /dev/null && echo "OK   skyward.py arranca"
+python3 tests/test_skyward.py
+if [ -d third_party/ss/config/SOUE01 ]; then
+  python3 tools/ss_inventario.py third_party/ss/config/SOUE01 --md /tmp/ss_inventario.md
+  diff -q /tmp/ss_inventario.md docs/informes/ss_inventario.md > /dev/null \
+    && echo "OK   inventario igual al de docs/informes" \
+    || echo "AVISO: el inventario cambió (¿otro commit del decomp?): /tmp/ss_inventario.md"
+fi
+echo "todo bien"

@@ -1,0 +1,12 @@
+{
+  "name": "Anbernic RG35XX H (Allwinner H700: 4x Cortex-A53 1.5 GHz, Mali-G31 MP2, 1 GB)",
+  "screen": [640, 480],
+  "astc": true,
+  "astc_quality": "medium",
+  "quality": "balanced",
+  "max_texture": 1024,
+  "raw_below_px": 256,
+  "movie_width": 640,
+  "movie_qscale": 3,
+  "vorbis_quality": 4
+}

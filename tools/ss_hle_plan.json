@@ -1,0 +1,58 @@
+{
+  "_leeme": "Qué código de Skyward Sword (SOUE01) hace Tuna en nativo y qué se traduce. Gana la PRIMERA regla que coincida. 'split' es una expresión regular sobre la ruta del archivo en splits.txt de zeldaret/ss; 'simbolo' sobre el nombre del símbolo. destino: nativo (Tuna lo sustituye desde el principio), perfil (se traduce primero y se pasa a nativo si el perfil de la consola lo pide), fuera (no se traduce: stub vacío o lo hace otra pieza) y traducido. Ver docs/ARQUITECTURA.md.",
+  "reglas": [
+    {"destino": "nativo", "modulo": "tuna_rel", "simbolo": "^(do_(load|unload|link|unlink)__\\d*D?DynamicModuleControl|OSLink|OSLinkFixed|OSUnlink|__OSModuleInit|OSSetStringTable)",
+     "motivo": "RELs pre-enlazados en direcciones fijas (rel_prelink.py): enlazar = limpiar .bss y llamar al prolog traducido"},
+    {"destino": "nativo", "modulo": "tuna_post", "simbolo": "Q23EGG\\d+(PostEffect|ScreenEffect)",
+     "motivo": "bloom, desenfoque y DOF de EGG: una pasada GLES a 1/4 de resolución con calidad en env.txt"},
+    {"destino": "nativo", "modulo": "tuna_math", "simbolo": "^(memcpy|memset|memmove|memcmp|__fill_mem|__copy_longs\\w*|strlen|strcmp|strncmp|strcpy|strncpy|strcat|strchr|strrchr|strstr|sprintf|snprintf|vsprintf|vsnprintf)$",
+     "motivo": "libc: NEON / glibc"},
+    {"destino": "nativo", "modulo": "tuna_math", "simbolo": "^(PSMTX|PSVEC|PSQUAT|C_MTX|C_VEC|C_QUAT)",
+     "motivo": "matrices paired-single: lo más caro de traducir; NEON con carga big-endian"},
+    {"destino": "nativo", "modulo": "tuna_file", "simbolo": "^(CXUncompressLZ|CXGetUncompressedSize|CXSecureUncompress\\w*)$|StreamDecomp(LZ|SZS)",
+     "motivo": "descompresor nativo; el LZ de solo literales del .pak va casi a velocidad de memcpy"},
+    {"destino": "perfil", "modulo": "tuna_g3d", "simbolo": "^(CalcView|CalcView_LC\\w*|CalcWorld|CalcSkinning|CalcViewNrmMtx|CalcViewTexMtx)__",
+     "motivo": "matrices de nw4r::g3d por modelo y por cuadro; nativo con NEON si el perfil lo confirma"},
+
+    {"destino": "fuera", "modulo": "-", "split": "^(TRK_MINNOW_DOLPHIN|NdevExi2A|nw4r/db)/|^revolution/(bte|usb|euart|exi|kpr|esp|wenc)/",
+     "motivo": "depurador, Bluetooth y periféricos: la entrada viene de SDL por WPAD/KPAD"},
+    {"destino": "fuera", "modulo": "tuna_menu", "split": "^hbm/",
+     "motivo": "menú HOME: lo sustituye el menú de Tuna"},
+
+    {"destino": "nativo", "modulo": "tuna_gx", "split": "^revolution/(gx|gd)/", "simbolo": "^(GX|GD|__GX|__GD)",
+     "motivo": "API GX a nivel de función (ver clases GX); nada de bytes por la FIFO salvo los vértices en línea"},
+    {"destino": "nativo", "modulo": "tuna_gx", "split": "^revolution/(gx|gd)/",
+     "motivo": "resto de GX"},
+    {"destino": "nativo", "modulo": "tuna_os", "split": "^revolution/(os|base|ipc|sc|arc|mem|db|pad)/",
+     "motivo": "OS del runtime (hilos, alarmas, caché, interrupciones) y montículos MEM en big-endian"},
+    {"destino": "nativo", "modulo": "tuna_file", "split": "^revolution/(dvd|nand|fs|cx)/",
+     "motivo": "DVD/NAND sobre el .pak (mmap) y guardado atómico"},
+    {"destino": "nativo", "modulo": "tuna_audio", "split": "^revolution/(ax|axfx|ai|dsp)/",
+     "motivo": "mezclador de Tuna en su núcleo (HLE del DSP como en Tuna Kart)"},
+    {"destino": "nativo", "modulo": "tuna_input", "split": "^revolution/(wpad|kpad|si|wud)/",
+     "motivo": "SDL2 + MotionPlus sintético con el stick derecho"},
+    {"destino": "nativo", "modulo": "tuna_vi", "split": "^revolution/vi/",
+     "motivo": "presentación del frontend de Tuna"},
+    {"destino": "nativo", "modulo": "tuna_movie", "split": "^(revolution/thp|THPPlayer)/",
+     "motivo": "THP cocinado a MPEG-1 (tuna_movie)"},
+    {"destino": "nativo", "modulo": "tuna_math", "split": "^(revolution/mtx|nw4r/math|egg/math|libms)/",
+     "motivo": "matemática: NEON"},
+
+    {"destino": "traducido", "modulo": "nw4r/egg", "split": "^(nw4r|egg|JSystem)/",
+     "motivo": "middleware: se traduce; lo caro pasa a nativo por perfil (g3d, JParticle)"},
+    {"destino": "traducido", "modulo": "runtime", "split": "^PowerPC_EABI_Support/",
+     "motivo": "resto de MSL/Runtime"},
+    {"destino": "traducido", "modulo": "juego", "split": ".",
+     "motivo": "lógica del juego (DOL)"}
+  ],
+  "rel": {"destino": "traducido", "modulo": "RELs", "motivo": "actores y escenas (636 RELs), en una ventana fija"},
+  "clases_gx": [
+    {"clase": "FIFO y sincronía", "simbolo": "^(GXInit|__GX|GXSet(CPU|GP)Fifo|GXInitFifo|GXGetFifo|GXGet(CPU|GP)Fifo|GXFlush|GXDrawDone|GXSetDrawDone|GXWaitDrawDone|GXSetDrawSync|GXReadDrawSync|GXSet\\w*Callback|GXAbortFrame|GXSetMisc|GXRedirectWriteGatherPipe|GXRestoreWriteGatherPipe|GXPeek|GXPoke|GXReadPEMetric|GXSetGPMetric|GXClearGPMetric|GXReadGPMetric|GXSetBreakPt|GXEnableBreakPt|GXDisableBreakPt|GXResetWriteGatherPipe|GXClearVCacheMetric|GXSetVCacheMetric|GXReadVCacheMetric|GXInitXfRasMetric|GXReadXfRasMetric)"},
+    {"clase": "listas de display", "simbolo": "^(GXCallDisplayList|GXBeginDisplayList|GXEndDisplayList|GD)"},
+    {"clase": "vértices (GXBegin + escrituras en línea)", "simbolo": "^(GXBegin|GXEnd|GXPosition|GXNormal|GXColor|GXTexCoord|GXMatrixIndex|GXCmd|GXParam)"},
+    {"clase": "copias del EFB", "simbolo": "^(GXCopy|GXSet(Tex|Disp)Copy|GXSetCopy|GXGetNumXfbLines|GXGetYScaleFactor|GXSetFieldMode|GXSetDispCopyGamma|GXClearBoundingBox|GXReadBoundingBox)"},
+    {"clase": "consultas (GXGet*)", "simbolo": "^GXGet"},
+    {"clase": "objetos (GXInit*Obj, luces)", "simbolo": "^(GXInit(Tex|Tlut|Light|TexCache|Region)\\w*|GXInitTexObj\\w*|GXLoad(TexObj|Tlut|LightObj)\\w*|GXInvalidateTex\\w*|GXPreLoad\\w*|GXSet(TexRegion|TlutRegion)\\w*)"},
+    {"clase": "estado (registros BP/CP/XF directos)", "simbolo": "^GX"}
+  ]
+}

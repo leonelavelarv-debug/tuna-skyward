@@ -1,0 +1,12 @@
+{
+  "name": "Wii genérico",
+  "ids": [],
+  "pak_name": "game.pak",
+  "rules": [
+    {"match": "*.thp", "action": "movie", "keep_original": true},
+    {"match": "*.ast|*.brstm|*.dsp", "action": "audio_stream", "keep_original": true},
+    {"match": "*.arc|*.szs|*.carc", "action": "archive", "keep_yaz0": false},
+    {"match": "*.bti|*.bmd|*.bdl|*.tpl", "action": "texture_container"},
+    {"match": "*", "action": "store"}
+  ]
+}
