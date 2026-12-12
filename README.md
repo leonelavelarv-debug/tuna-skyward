@@ -87,6 +87,7 @@ Si un corte sale al revés: `TUNA_SS_INVERTIR_X=1` o `TUNA_SS_INVERTIR_Y=1`.
 | `tools/runtime/ss_runtime.py`, `scripts/preparar_runtime.sh` | Copia del runtime para Skyward Sword: sustituciones y variables movidas, kFacts, ventana de RELs de 12 MiB y `tuna_rel` (OSLink nativo) |
 | `scripts/compilar.sh`, `scripts/arrancar.sh` | Compilar para la PC (WSL) y la primera prueba de arranque |
 | `scripts/volcar_hilos.sh` | Si el arranque se queda quieto: pila de todos los hilos con gdb |
+| `scripts/muestrear.sh`, `tools/runtime/muestras.py` | Si corre pero no avanza: 20 fotos de las pilas con gdb, con los nombres de las funciones del juego |
 | `scripts/diagnostico.sh` | Junta hilos, registro de arranque y PORT.md en `Downloads\skyward_diagnostico.txt` |
 | `docs/` | Arquitectura e informes |
 | `tests/` | Pruebas sin datos de Nintendo |
