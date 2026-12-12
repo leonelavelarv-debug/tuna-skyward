@@ -133,7 +133,7 @@ def plan(regs, by_bytes=None):
             continue
         b = (by_bytes or {}).get("%08X" % r["pal"])
         if r["clase"] in ("sin nombre", "varios") and b:
-            r["clase"], r["destino"] = "único", [{"name": b["mkw"] + " (%s)" % b.get("por", "bytes"), "addr": "0x" + b["dst"]}]
+            r["clase"], r["destino"] = "único", [{"name": b["mkw"] + " (%s)" % b.get("por", "bytes"), "addr": "0x" + b["destino"]}]
         if r["clase"] != "único":
             decision[key] = ("apagar", r["clase"])
             continue
@@ -214,7 +214,7 @@ def remap_guest_refs(root, moved, index, mkw, by_bytes):
                 return hits[0][1], "símbolo %s = %s (mismo tamaño)" % (hit[0], name)
         b = (by_bytes or {}).get("%08X" % pal)
         if b:
-            return int(b["dst"], 16), "par por %s (%s)" % (b.get("por", "bytes"), b.get("mkw", ""))
+            return int(b["destino"], 16), "par por %s (%s)" % (b.get("por", "bytes"), b.get("mkw", ""))
         return None, (hit[0] if hit else "sin símbolo MKW")
 
     walks = [(d, p) for d in (root, os.path.join(os.path.dirname(root), "include"))

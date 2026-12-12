@@ -573,7 +573,8 @@ class Skyward(unittest.TestCase):
                 "src/hle/os/os_thread.cpp":
                     "extern \"C\" void OSCreateThread_HLE_801a9e84(CpuContext* ctx) { (void)MKW_GADDR(80390010); }\n"
                     "PPC_NATIVE_OVERRIDE_VOID(801A9E84, OSCreateThread_HLE_801a9e84, (CpuContext* ctx), (ctx));\n"
-                    "PPC_NATIVE_OVERRIDE_VOID(801B0000, RareMkwThing_HLE_801b0000, (CpuContext* ctx), (ctx));\n",
+                    "PPC_NATIVE_OVERRIDE_VOID(801B0000, RareMkwThing_HLE_801b0000, (CpuContext* ctx), (ctx));\n"
+                    "PPC_NATIVE_OVERRIDE_VOID(801C0000, SinNombre_HLE_801c0000, (CpuContext* ctx), (ctx));\n",
                 "src/system_bridge.cpp":
                     "const uint32_t ctorStart = MKW_GADDR(8088F400);\nconst uint32_t ctorEnd = MKW_GADDR(8088F704);\n",
                 "src/memory.cpp":
@@ -609,7 +610,8 @@ class Skyward(unittest.TestCase):
             with open(xref, "w") as fh:
                 json.dump({"80390010": {"destino": "80571234", "confianza": "alta"},
                            "ARENA_LO": {"destino": "805A0000", "confianza": "alta"},
-                           "__funciones_por_bytes__": {}}, fh)
+                           "__funciones_por_bytes__": {"801C0000": {"destino": "80380000", "mkw": "fn_801C0000",
+                                                                    "por": "bytes"}}}, fh)
             slots = os.path.join(tmp, "slots.json")
             with open(slots, "w") as fh:
                 json.dump({"ventana": ["81800000", "82400000"], "codigo_hasta": "81F8B810",
@@ -629,6 +631,7 @@ class Skyward(unittest.TestCase):
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80350000, OSCreateThread_HLE_801a9e84", thr)
             self.assertIn("MKW_GADDR(80571234)", thr)
             self.assertIn("TUNA_SS_OFF_OVERRIDE_VOID(801B0000", thr)     # el símbolo es dudoso: se apaga
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80380000, SinNombre_HLE_801c0000", thr)  # par por bytes
             self.assertIn('"SOUP01", \'P\', 0x534F5550u, 1u, 0x805A0000u',
                           read_text(os.path.join(out, "include/guest_abi/guest_region.h")))
             self.assertIn("0x80004050u", read_text(os.path.join(out, "include/system_bridge.h")))
