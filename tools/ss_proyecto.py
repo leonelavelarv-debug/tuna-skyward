@@ -33,8 +33,10 @@ Detalles:
   y dentro del hueco también cada inicio alineado a 16 tras un final y relleno
   de ceros o un prólogo (stwu r1 / mflr r0). Además, en todo el código, cada
   final seguido de ceros y de código alineado a 16 es un inicio de función
-  (aunque el puerto haya estirado la función anterior y la tape). Vale para
-  el DOL y los RELs.
+  (aunque el puerto haya estirado la función anterior y la tape). Y cada
+  destino de un puntero en los datos (vtables) que cae fuera de las funciones
+  confirmadas, tras un final o relleno, también; las tablas de saltos de los
+  switch (lis/addi + lwzx + mtctr + bctr) no cuentan. Vale para el DOL y los RELs.
 * La fase 1 no lleva sustituciones nativas: el traductor dirá qué funciones
   tienen instrucciones que no sabe traducir (las del SDK que Tuna hará en
   nativo). `ss_informe_traduccion.py` lo resume.
@@ -198,7 +200,88 @@ def fill_gaps(img, funcs, known):
             if j < nxt and j % 16 == 0 and (pad or is_prologue(img.word(j))):
                 found.add(j)
     found |= padding_starts(img)
+    found |= pointer_starts(img, funcs)
     return sorted(found - set(known))
+
+
+def _text_words(img):
+    d = img.dol
+    for i in range(7):
+        if d.sizes[i]:
+            n = d.sizes[i] // 4
+            yield d.addrs[i], struct.unpack_from(">%dI" % n, img.data, d.offs[i])
+
+
+def jump_table_slots(img):
+    """Direcciones de datos que son entradas de tablas de saltos de un switch
+    (lis/addi rA -> lwzx rD,rA,rI -> mtctr rD -> bctr), para no confundirlas
+    con punteros de vtable."""
+    slots = set()
+    for base, words in _text_words(img):
+        n = len(words)
+        for k, w in enumerate(words):
+            if w >> 26 != 31 or (w >> 1) & 0x3FF != 23:                 # lwzx
+                continue
+            rd, ra = (w >> 21) & 31, (w >> 16) & 31
+            if not any(words[j] == (0x7C0903A6 | rd << 21) for j in range(k + 1, min(n, k + 5))):
+                continue                                                # mtctr rD
+            bctr = next((base + 4 * j for j in range(k + 1, min(n, k + 7)) if words[j] == 0x4E800420), None)
+            if bctr is None:
+                continue
+            lo = hi = None
+            for j in range(k - 1, max(-1, k - 24), -1):
+                x = words[j]
+                if lo is None and x >> 26 == 14 and (x >> 21) & 31 == ra and (x >> 16) & 31 == ra:
+                    lo = x & 0xFFFF
+                    lo = lo - 0x10000 if lo & 0x8000 else lo
+                elif lo is not None and x >> 26 == 15 and (x >> 21) & 31 == ra and (x >> 16) & 31 == 0:
+                    hi = x & 0xFFFF
+                    break
+            if hi is None:
+                continue
+            table = ((hi << 16) + lo) & 0xFFFFFFFF
+            for e in range(512):
+                v = img.word(table + 4 * e)
+                if v is None or not (bctr - 0x8000 <= v <= bctr + 0x8000):
+                    break
+                slots.add(table + 4 * e)
+    return slots
+
+
+def pointer_starts(img, funcs):
+    """Destinos de punteros en los datos (vtables, tablas de callbacks) que caen en
+    código que ninguna función confirmada cubre, justo después de un final o de
+    relleno. Así aparecen los métodos que solo se llaman por vtable."""
+    covered = sorted((a, a + z) for a, z, st in funcs if st == "confirmada" and z)
+    cstarts = [a for a, _ in covered]
+    segs = [(b, b + 4 * len(w)) for b, w in _text_words(img)]
+
+    def in_text(v):
+        return any(lo <= v < hi for lo, hi in segs)
+
+    def in_confirmed(v):
+        k = bisect.bisect_right(cstarts, v) - 1
+        return k >= 0 and covered[k][0] <= v < covered[k][1]
+
+    skip = jump_table_slots(img)
+    out = set()
+    d = img.dol
+    for i in range(7, 18):
+        if not d.sizes[i]:
+            continue
+        n = d.sizes[i] // 4
+        words = struct.unpack_from(">%dI" % n, img.data, d.offs[i])
+        for k, v in enumerate(words):
+            if v & 3 or v < 0x80000000 or v in out or not in_text(v) or in_confirmed(v):
+                continue
+            if d.addrs[i] + 4 * k in skip:
+                continue
+            prev, cur = img.word(v - 4), img.word(v)
+            if not cur or prev is None:
+                continue
+            if prev == 0 or is_terminator(prev):
+                out.add(v)
+    return out
 
 
 def padding_starts(img):

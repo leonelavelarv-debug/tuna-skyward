@@ -544,6 +544,24 @@ class Skyward(unittest.TestCase):
         got = ss_proyecto.fill_gaps(img2, [(base, 0x28, "redimensionada")], {base: "a", base + 0x20: "c"})
         self.assertEqual(got, [base + 0x10])        # la tapada en medio aparece
 
+    def test_proyecto_vtable(self):
+        """Un método pegado a otro (sin relleno ni prólogo) aparece por su puntero en
+        una vtable; las entradas de la tabla de saltos de un switch no cuentan."""
+        W = lambda *ws: b"".join(struct.pack(">I", w) for w in ws)
+        base = 0x80006000
+        code = (W(0x38600000, 0x38600001, 0x38600002, BLR)          # 00 confirmada
+                + W(0x9421FFF0, 0x38600003, 0x38210010, BLR)        # 10 hueco
+                + W(0x38600004, BLR, 0x38600005, BLR)               # 20 hueco, 28 método pegado
+                + W(0x3C808030, 0x38840010, 0x7C64002E, 0x7C6903A6,  # 30 switch: lis/addi/lwzx/mtctr
+                    0x4E800420, 0x38600006, BLR, 0x38600007, BLR, 0, 0, 0))  # 40 bctr, 44/4C casos
+        dol = bytearray(dol_with_text(code, base))
+        struct.pack_into(">4I", dol, 0x300, base + 0x28, base + 0x8, 0, 0)    # vtable + puntero interior
+        struct.pack_into(">2I", dol, 0x310, base + 0x44, base + 0x4C)          # tabla del switch
+        img = ss_proyecto.Image(bytes(dol))
+        self.assertEqual(ss_proyecto.jump_table_slots(img), {0x80300010, 0x80300014})
+        got = ss_proyecto.pointer_starts(img, [(base, 0x10, "confirmada"), (base + 0x30, 0x24, "supuesta")])
+        self.assertEqual(got, {base + 0x28})
+
     def test_xref_gaddr(self):
         """Una variable sin nombre de MKW (MKW_GADDR) se encuentra en Skyward Sword
         por la instrucción que la forma en la función del mismo nombre."""
