@@ -4,6 +4,7 @@ de sustituciones."""
 import json
 import os
 import random
+import re
 import struct
 import sys
 import tempfile
@@ -15,8 +16,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 from tunacook import cook, gxtex, lz, texscan, u8  # noqa: E402
 from tunacook.common import path_key  # noqa: E402
 from tunacook.pak import PakReader  # noqa: E402
+import hashlib  # noqa: E402
 import rel_prelink  # noqa: E402
 import ss_inventario  # noqa: E402
+import ss_puerto_simbolos as puerto  # noqa: E402
 
 rnd = random.Random(7)
 
@@ -191,6 +194,72 @@ def bl_target(word, at):
     return (at + d) & 0xFFFFFFFF
 
 
+# ------------------------------------------------------ puerto SOUE01->SOUP01 --
+BLR = 0x4E800020
+
+
+def code_word(r):
+    while True:
+        if r.random() < 0.05:
+            return BLR                                  # retornos tempranos
+        w = r.getrandbits(32)
+        if not puerto.is_end(w):
+            return w
+
+
+def func_body(r, size):
+    return b"".join(struct.pack(">I", code_word(r)) for _ in range(size // 4 - 1)) + struct.pack(">I", BLR)
+
+
+def layout_code(bodies, base):
+    """Funciones alineadas a 16, como en Skyward Sword. -> (bytes, [direcciones])"""
+    out, addrs = bytearray(), []
+    for b in bodies:
+        while len(out) % 16:
+            out += b"\0\0\0\0"
+        addrs.append(base + len(out))
+        out += b
+    return bytes(out), addrs
+
+
+def us_config(tmp, text_funcs, rels):
+    """config/SOUE01 sintético: symbols.txt, splits.txt, config.yml y rels/."""
+    cfg = os.path.join(tmp, "SOUE01")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "symbols.txt"), "w") as fh:
+        for k, (a, s) in enumerate(text_funcs):
+            fh.write(f"fn_{k} = .text:0x{a:08X}; // type:function size:0x{s:X} scope:global\n")
+        fh.write("dato = .data:0x80300000; // type:object size:0x4\n")
+    with open(os.path.join(cfg, "splits.txt"), "w") as fh:
+        fh.write("Sections:\n\t.text       type:code align:32\n\t.data       type:data align:32\n\n")
+        half = len(text_funcs) // 2
+        for name, part in (("juego/a.cpp", text_funcs[:half]), ("revolution/gx/GXAttr.c", text_funcs[half:])):
+            fh.write(f"{name}:\n\t.text       start:0x{part[0][0]:08X} end:0x{part[-1][0] + part[-1][1]:08X}\n\n")
+    with open(os.path.join(cfg, "config.yml"), "w") as fh:
+        fh.write("object: orig/SOUE01/sys/main.dol\nhash: 0\nmodules:\n")
+        for name, (rel_bytes, funcs) in rels.items():
+            fh.write(f"- object: orig/SOUE01/files/rels.arc:rels/{name}.rel\n"
+                     f"  hash: {hashlib.sha1(rel_bytes).hexdigest()}\n\n")
+            d = os.path.join(cfg, "rels", name)
+            os.makedirs(d)
+            with open(os.path.join(d, "symbols.txt"), "w") as f2:
+                for k, (o, s) in enumerate(funcs):
+                    f2.write(f"{name}_f{k} = .text:0x{o:08X}; // type:function size:0x{s:X}\n")
+            with open(os.path.join(d, "splits.txt"), "w") as f2:
+                f2.write("Sections:\n\t.text       type:code align:16\n\t.data       type:data align:8\n"
+                         "\t.bss        type:bss align:8\n\n"
+                         f"REL/{name}.cpp:\n\t.text       start:0x00000000 end:0x{funcs[-1][0] + funcs[-1][1]:08X}\n")
+    return cfg
+
+
+def dol_with_text(text, base=0x80006000):
+    d = bytearray(make_dol())
+    struct.pack_into(">I", d, 0x00, len(d))
+    struct.pack_into(">I", d, 0x48, base)
+    struct.pack_into(">I", d, 0x90, len(text))
+    return bytes(d) + text
+
+
 class Skyward(unittest.TestCase):
     def test_lz10(self):
         for data in (b"", b"abc", bytes(rnd.randrange(4) for _ in range(5000)),
@@ -316,6 +385,58 @@ class Skyward(unittest.TestCase):
             self.assertEqual(plan.classify(path, name)["modulo"], mod, name)
         self.assertEqual(plan.gx_class("GXCallDisplayList"), "listas de display")
         self.assertEqual(plan.gx_class("GXSetTevOrder"), "estado (registros BP/CP/XF directos)")
+
+    def test_puerto_soup01(self):
+        r = random.Random(11)
+        sizes = [r.choice((16, 28, 44, 60, 92, 140, 268)) for _ in range(300)]
+        bodies = [func_body(r, s) for s in sizes]
+        us_text, us_addrs = layout_code(bodies, 0x80006000)
+        # disco europeo: una función nueva antes de la 100 y la 200 crece 8 bytes
+        pal_bodies = list(bodies)
+        pal_bodies[200] = bodies[200][:4] + struct.pack(">2I", code_word(r), code_word(r)) + bodies[200][4:]
+        pal_bodies.insert(100, func_body(r, 52))
+        pal_text, pal_addrs = layout_code(pal_bodies, 0x80006000)
+        pal_addrs = pal_addrs[:100] + pal_addrs[101:]          # sin la nueva
+        # RELs: uno idéntico (mismo SHA-1) y otro con la primera función más grande
+        rr = random.Random(5)
+        t_a, a_offs = layout_code([func_body(rr, 32), func_body(rr, 48)], 0)
+        t_b, b_offs = layout_code([func_body(rr, 32), func_body(rr, 64), func_body(rr, 16)], 0)
+        rel_a = make_rel(7, t_a, bytes(8), 8, {})
+        rel_b_us = make_rel(8, t_b, bytes(8), 8, {})
+        t_b_pal, b_pal_offs = layout_code([func_body(rr, 48), t_b[b_offs[1]:b_offs[1] + 64],
+                                           t_b[b_offs[2]:b_offs[2] + 16]], 0)
+        rel_b_pal = make_rel(8, t_b_pal, bytes(8), 8, {})
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = us_config(tmp, list(zip(us_addrs, sizes)), {
+                "d_a_aNP": (rel_a, [(o, s) for o, s in zip(a_offs, (32, 48))]),
+                "d_a_bNP": (rel_b_us, [(o, s) for o, s in zip(b_offs, (32, 64, 16))])})
+            out = os.path.join(tmp, "SOUP01")
+            rels = [rel_prelink.Rel("d_a_aNP", rel_a), rel_prelink.Rel("d_a_bNP", rel_b_pal)]
+            st = puerto.port(dol_with_text(pal_text), rels, cfg, out)
+            self.assertEqual(st["rels_identicos"], 1)
+            self.assertEqual(st["rels_portados"], 1)
+            got = {}
+            for line in open(os.path.join(out, "symbols.txt")):
+                m = re.match(r"fn_(\d+) = \.text:0x([0-9A-F]+); // type:function size:0x([0-9A-F]+)(.*)", line)
+                got[int(m[1])] = (int(m[2], 16), int(m[3], 16), m[4])
+            wrong = [k for k, (a, _s, _t) in got.items() if a != pal_addrs[k]]
+            self.assertEqual(wrong, [])
+            self.assertGreaterEqual(len(got), 298)
+            self.assertNotIn("puerto:", got[50][2])
+            self.assertEqual(got[150][0], us_addrs[150] + 0x40)  # tras la función nueva (52 -> 64 alineada)
+            self.assertNotIn("dato", open(os.path.join(out, "symbols.txt")).read())
+            b_syms = open(os.path.join(out, "rels", "d_a_bNP", "symbols.txt")).read()
+            self.assertIn(f".text:0x{b_pal_offs[1]:08X}", b_syms)
+            self.assertTrue(os.path.isfile(os.path.join(out, "rels", "d_a_aNP", "symbols.txt")))
+            self.assertIn("Seguras", puerto.report(st, os.path.join(out, "PUERTO.md")))
+            # las herramientas aceptan la carpeta portada
+            plan = ss_inventario.Plan(os.path.join(ROOT, "tools", "ss_hle_plan.json"))
+            spl, _ = ss_inventario.read_splits(os.path.join(out, "splits.txt"))
+            self.assertEqual(len(spl), 2)
+            self.assertEqual(spl[1][0], pal_addrs[150])
+            self.assertEqual(plan.classify(spl[1][2], "GXBegin")["modulo"], "tuna_gx")
+            _dol, _slots, maps = rel_prelink.prelink(make_dol(), rels, 0x81800000, 0x82400000, out)
+            self.assertEqual(len(maps), 5)
 
 
 if __name__ == "__main__":

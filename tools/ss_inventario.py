@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Inventario de Skyward Sword (SOUE01): qué código hace Tuna en nativo y qué
-se traduce, medido con los símbolos y splits del decomp (zeldaret/ss, CC0).
+"""Inventario de Skyward Sword: qué código hace Tuna en nativo y qué se
+traduce, medido con los símbolos y splits del decomp (zeldaret/ss, CC0).
+Con un disco europeo, pásale la carpeta que genera ss_puerto_simbolos.py
+(config/SOUP01): lo que no se confirmó al portar se traduce en vez de
+sustituirse.
 
   ss_inventario.py <zeldaret/ss>/config/SOUE01 [--plan ss_hle_plan.json]
                    [--md docs/informes/ss_inventario.md] [--json ss_hle_SOUE01.json]
@@ -19,6 +22,11 @@ import os
 import re
 import sys
 
+def _lines(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.readlines()
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYM = re.compile(r'^(\S+) = (\.\w+):0x([0-9A-Fa-f]+); // type:(\w+)(?: size:0x([0-9A-Fa-f]+))?')
 SEC = re.compile(r'\s+(\.\w+)\s+start:0x([0-9A-Fa-f]+) end:0x([0-9A-Fa-f]+)')
@@ -27,7 +35,7 @@ SEC = re.compile(r'\s+(\.\w+)\s+start:0x([0-9A-Fa-f]+) end:0x([0-9A-Fa-f]+)')
 def read_splits(path):
     """-> [(inicio, fin, ruta)] de .text/.init y {sección: fin máximo}"""
     cur, text, ends = None, [], {}
-    for line in open(path, encoding="utf-8"):
+    for line in _lines(path):
         if line and not line[0].isspace() and line.rstrip().endswith(":") and not line.startswith("Sections"):
             cur = line.rstrip()[:-1]
             continue
@@ -42,10 +50,11 @@ def read_splits(path):
 
 def read_functions(path):
     out = []
-    for line in open(path, encoding="utf-8"):
+    for line in _lines(path):
         m = SYM.match(line)
         if m and m[4] == "function" and m[2] in (".text", ".init"):
-            out.append((int(m[3], 16), int(m[5] or "0", 16), m[1], m[2]))
+            # " puerto:<estado>": símbolo llevado de SOUE01 a SOUP01 sin confirmar
+            out.append((int(m[3], 16), int(m[5] or "0", 16), m[1], "puerto:" not in line))
     return out
 
 
@@ -78,10 +87,10 @@ class Plan:
 
 def walk(splits, funcs, classify):
     starts = [a for a, _b, _c in splits]
-    for addr, size, name, _sec in funcs:
+    for addr, size, name, safe in funcs:
         i = bisect.bisect_right(starts, addr) - 1
         path = splits[i][2] if i >= 0 and splits[i][0] <= addr < splits[i][1] else None
-        yield addr, size, name, path, classify(path, name)
+        yield addr, size, name, path, classify(path, name), safe
 
 
 def kib(n):
@@ -110,7 +119,13 @@ def main():
     hle = []
     dol_total = 0
     splits, _ends = read_splits(os.path.join(cfg, "splits.txt"))
-    for addr, size, name, path, r in walk(splits, read_functions(os.path.join(cfg, "symbols.txt")), plan.classify):
+    unsafe = 0
+    for addr, size, name, path, r, safe in walk(splits, read_functions(os.path.join(cfg, "symbols.txt")),
+                                                plan.classify):
+        if r["destino"] in ("nativo", "fuera") and not safe:
+            # en un disco portado (SOUP01) sin confirmar: se traduce, no se sustituye
+            r = {"destino": "traducido", "modulo": "dudosa del puerto", "motivo": ""}
+            unsafe += 1
         dol_total += size
         key = (r["destino"], r["modulo"])
         by_dest[r["destino"]] += size
@@ -154,14 +169,18 @@ def main():
     reach_ok = (lo + rel_text) - dol_lo < 0x2000000 and dol_hi - lo < 0x2000000
 
     total = dol_total + rel_text
-    lines = ["# Inventario de Skyward Sword (SOUE01) para Tuna", "",
-             "Generado por `tools/ss_inventario.py` con `config/SOUE01` de zeldaret/ss "
-             "(CC0) y `tools/ss_hle_plan.json`. Bytes de código (tamaño de las funciones).", "",
+    juego = os.path.basename(os.path.normpath(cfg))
+    lines = [f"# Inventario de Skyward Sword ({juego}) para Tuna", "",
+             f"Generado por `tools/ss_inventario.py` con `config/{juego}` "
+             "(símbolos de zeldaret/ss, CC0) y `tools/ss_hle_plan.json`. Bytes de código (tamaño de las funciones).", "",
              "## Resumen", "",
              "| Destino | KiB | % | Funciones |", "|---|---:|---:|---:|"]
     for d in ("traducido", "nativo", "perfil", "fuera"):
         lines.append(f"| {d} | {kib(by_dest[d])} | {100 * by_dest[d] / total:.1f} | {by_dest_n[d]} |")
     lines.append(f"| **total** | {kib(total)} | 100 | {sum(by_dest_n.values())} |")
+    if unsafe:
+        lines += ["", f"Disco portado: {unsafe} funciones del plan nativo o fuera no se confirmaron al llevar los "
+                  "símbolos y se traducen en su lugar."]
     lines += ["", f"DOL: {kib(dol_total)} KiB. RELs: {rel_n} módulos, {kib(rel_text)} KiB de `.text` "
               f"(+{kib(rel_other)} KiB de datos, rodata y bss).", "",
               "## Por módulo (DOL)", "", "| Destino | Módulo | KiB | Funciones |", "|---|---|---:|---:|"]
@@ -191,7 +210,7 @@ def main():
         sys.stdout.write(md)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
-            json.dump({"juego": "SOUE01", "sustituciones": hle}, fh, indent=1, ensure_ascii=False)
+            json.dump({"juego": juego, "sustituciones": hle}, fh, indent=1, ensure_ascii=False)
         print(f"{a.json}: {len(hle)} sustituciones", file=sys.stderr)
     return 0 if rel_text + rel_other <= window and reach_ok else 2
 

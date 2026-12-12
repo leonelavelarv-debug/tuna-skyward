@@ -37,6 +37,11 @@ import re
 import struct
 import sys
 
+def _lines(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.readlines()
+
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from tunacook import lz, u8  # noqa: E402
 
@@ -280,7 +285,7 @@ def rel_map(r, cfg_rel):
     if not (os.path.isfile(sp) and os.path.isfile(sy)):
         return None
     names = []
-    for line in open(sp, encoding="utf-8"):
+    for line in _lines(sp):
         m = re.match(r'\s+(\.\w+)\s+type:', line)
         if m:
             names.append(m[1])
@@ -291,7 +296,7 @@ def rel_map(r, cfg_rel):
         return None
     secmap = dict(zip(names, real))
     out = []
-    for line in open(sy, encoding="utf-8"):
+    for line in _lines(sy):
         m = SYM.match(line)
         if m and m[2] in secmap:
             out.append((r.addr[secmap[m[2]]] + int(m[3], 16), m[1]))

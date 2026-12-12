@@ -5,8 +5,9 @@
 > no por abajo (bytes de la FIFO).
 
 Repo independiente `tuna-skyward`: el cocinador viene copiado de Tuna 0.2.28 y
-el runtime recompilado partirá de la copia de WiiCompiled de Tuna Kart. Disco: **SOUE01** (EE. UU. 1.0), el único que cubren
-los símbolos del decomp. Un PAL (SOUP01) no sirve hasta portar los símbolos.
+el runtime recompilado partirá de la copia de WiiCompiled de Tuna Kart. Disco: **SOUP01** (Europa) o SOUE01 (EE. UU. 1.0). El decomp solo describe
+SOUE01; para el europeo, `tools/ss_puerto_simbolos.py` lleva sus símbolos a tu
+disco (ver §2.1).
 
 ## 1. De dónde sale el código
 
@@ -40,6 +41,34 @@ costaba ~24 % del hilo del juego. Lo nativo es justo lo que más se ejecuta por
 cuadro: GX, matrices paired-single (lo más caro de traducir), `memcpy`, la
 descompresión y la carga de módulos. Lo marcado `perfil` (las matrices de
 nw4r::g3d) pasa a nativo solo si la medición en la consola lo pide.
+
+### 2.1 Disco europeo (SOUP01)
+
+El código europeo es el de EE. UU. con desplazamientos (idiomas, textos,
+PAL/60 Hz). `ss_puerto_simbolos.py` lleva los símbolos sin necesitar el
+binario de EE. UU.:
+
+* **RELs**: si el SHA-1 de tu REL coincide con el que guarda `config.yml` del
+  decomp, es idéntico y sus símbolos valen tal cual.
+* **DOL y RELs distintos**: recorre las funciones de EE. UU. en orden. Una
+  posición vale si las 8 funciones siguientes acaban, en tu binario, justo en
+  `blr`/`bctr`/`b`/`rfi`/`trap`. Usa que el 97 % de las funciones del DOL y el
+  99.7 % de las de los RELs empiezan alineadas a 16. Si deja de cuadrar, busca
+  el nuevo desplazamiento cerca y decide si se movió el inicio de la función o
+  cambió su tamaño.
+* **Rachas de funciones del mismo tamaño** (getters de 16 bytes, plantillas de
+  estados): si cambia algo dentro, solo con los finales no se sabe dónde.
+  Esas funciones quedan **dudosas**.
+
+En `symbols.txt` lo no confirmado lleva `puerto:<estado>`, y
+`ss_inventario.py` no lo sustituye en nativo ni lo deja fuera: se traduce
+(más lento, pero no rompe). El MAP sí lleva los nombres, que solo sirven para
+leer.
+
+Banco de pruebas con las 27 520 funciones reales del DOL, 60 cambios al azar
+(inserciones, borrados, funciones que crecen o encogen) y realineado a 16:
+**0 a 3 errores entre las confirmadas**, en 10 semillas. Los demás errores
+quedan marcados como dudosos o supuestos.
 
 ## 3. La capa gráfica: tres entradas, de la más barata a la más general
 
@@ -154,7 +183,7 @@ caso.
 
 | Fase | Qué | Prueba |
 |---|---|---|
-| **0 (hecha)** | inventario y plan; cocinado SOU (U8, LZ10/11, TEX0/PLT0); `rel_prelink.py` | `tests/test_skyward.py` (8 pruebas), sin datos de Nintendo |
+| **0 (hecha)** | inventario y plan; cocinado SOU (U8, LZ10/11, TEX0/PLT0); `rel_prelink.py`; símbolos al disco europeo (`ss_puerto_simbolos.py`) | `tests/test_skyward.py` (9 pruebas), sin datos de Nintendo |
 | 1 | proyecto del traductor (`main_rels.dol` + `MAP.txt` + `MAP_rels.txt`) | 0 instrucciones no soportadas; `bl` de los RELs como llamadas estáticas |
 | 2 | runtime: `tuna_rel`, `tuna_file` (`.pak` + LZ nativo), OS/VI/audio de Tuna Kart llevados a SOUE01 por símbolo (`hle_remap.py`) | llega al título en x86 (WSL) |
 | 3 | GX N2 + stubs de textura en `tuna_gx` | banco: mismo cuadro, píxel a píxel, con N2 encendido y apagado |
@@ -171,15 +200,20 @@ cd /mnt/c/tuna-skyward
 bash scripts/setup_wsl.sh            # una vez
 bash scripts/fetch_sources.sh        # decomp de zeldaret/ss en third_party/ss
 bash scripts/test.sh                 # pruebas sin datos de Nintendo
-python3 tools/ss_inventario.py third_party/ss/config/SOUE01 \
-    --md docs/informes/ss_inventario.md --json /tmp/ss_hle_SOUE01.json
-# con tu disco SOUE01 extraído en /mnt/c/juegos/SOUE01 (sys/ y files/):
-python3 tools/rel_prelink.py --dol /mnt/c/juegos/SOUE01/sys/main.dol \
-    --rels /mnt/c/juegos/SOUE01/files/rels.arc --ss-config third_party/ss/config/SOUE01 \
-    -o /mnt/c/juegos/SOUE01/tuna
-python3 skyward.py cook /mnt/c/juegos/SOUE01 -o skyward.pak
+# con tu disco europeo extraído en /mnt/c/juegos/SOUP01 (sys/ y files/):
+D=/mnt/c/juegos/SOUP01
+python3 tools/ss_puerto_simbolos.py --dol $D/sys/main.dol --rels $D/files/rels.arc \
+    --ss-config third_party/ss/config/SOUE01 -o config/SOUP01
+cat config/SOUP01/PUERTO.md
+python3 tools/ss_inventario.py config/SOUP01 --md /tmp/inventario_SOUP01.md \
+    --json config/SOUP01/ss_hle_SOUP01.json
+python3 tools/rel_prelink.py --dol $D/sys/main.dol --rels $D/files/rels.arc \
+    --ss-config config/SOUP01 -o $D/tuna
+python3 skyward.py cook $D -o skyward.pak
 ```
 
-Lo que sale de tu disco (`main_rels.dol`, `skyward.pak`) se queda en tu PC.
+Con un disco de EE. UU. no hace falta el puerto: usa
+`third_party/ss/config/SOUE01` directamente. Lo que sale de tu disco
+(`config/SOUP01`, `main_rels.dol`, `skyward.pak`) se queda en tu PC.
 
 Créditos: Señor Cactus. Hecho con ayuda de IA.

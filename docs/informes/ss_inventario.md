@@ -1,6 +1,6 @@
 # Inventario de Skyward Sword (SOUE01) para Tuna
 
-Generado por `tools/ss_inventario.py` con `config/SOUE01` de zeldaret/ss (CC0) y `tools/ss_hle_plan.json`. Bytes de código (tamaño de las funciones).
+Generado por `tools/ss_inventario.py` con `config/SOUE01` (símbolos de zeldaret/ss, CC0) y `tools/ss_hle_plan.json`. Bytes de código (tamaño de las funciones).
 
 ## Resumen
 

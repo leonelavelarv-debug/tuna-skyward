@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tuna Skyward — cocina tu disco de Skyward Sword (SOUE01) en un .pak
+"""Tuna Skyward — cocina tu disco de Skyward Sword (SOUP01 o SOUE01) en un .pak
 optimizado para la Anbernic RG35XX H.
 
-  python3 skyward.py cook  /mnt/c/juegos/SOUE01  -o skyward.pak
+  python3 skyward.py cook  /mnt/c/juegos/SOUP01  -o skyward.pak
   python3 skyward.py info  skyward.pak
   python3 skyward.py get   skyward.pak  rels.arc  -o rels.arc
 """

@@ -19,5 +19,5 @@ command -v astcenc >/dev/null && echo "astcenc OK: $(command -v astcenc)" \
   || echo "AVISO: sin astcenc -> Tuna usará ETC2/16-bit (funciona, ocupa más)"
 echo
 echo "Para extraer el disco: Dolphin (Windows) -> clic derecho en el juego -> Propiedades ->"
-echo "Sistema de archivos -> clic derecho en el disco -> 'Extraer todo' a C:\\juegos\\SOUE01"
-echo "y luego: python3 skyward.py cook /mnt/c/juegos/SOUE01 -o skyward.pak"
+echo "Sistema de archivos -> clic derecho en el disco -> 'Extraer todo' a C:\\juegos\\SOUP01"
+echo "y luego: python3 skyward.py cook /mnt/c/juegos/SOUP01 -o skyward.pak"
