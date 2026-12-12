@@ -20,6 +20,8 @@ import hashlib  # noqa: E402
 import rel_prelink  # noqa: E402
 import ss_inventario  # noqa: E402
 import ss_puerto_simbolos as puerto  # noqa: E402
+import ss_informe_traduccion as informe  # noqa: E402
+import ss_proyecto  # noqa: E402
 
 rnd = random.Random(7)
 
@@ -442,6 +444,75 @@ class Skyward(unittest.TestCase):
             self.assertEqual(plan.classify(spl[1][2], "GXBegin")["modulo"], "tuna_gx")
             _dol, _slots, maps = rel_prelink.prelink(make_dol(), rels, 0x81800000, 0x82400000, out)
             self.assertEqual(len(maps), 5)
+
+    def test_proyecto_fase1(self):
+        def ins(op, rt, ra, imm):
+            return struct.pack(">I", op << 26 | rt << 21 | ra << 16 | (imm & 0xFFFF))
+        base = 0x80006000
+        code = bytearray()
+        entry = base
+        code += struct.pack(">I", 0x48000000 | 0x40 | 1)          # bl __init_registers (+0x40)
+        code += bytes(0x40 - len(code))
+        code += ins(15, 2, 0, 0x8057) + ins(24, 2, 2, 0x9E40)       # lis/ori r2
+        code += ins(15, 13, 0, 0x8057) + ins(24, 13, 13, 0x6E60)    # lis/ori r13
+        code += struct.pack(">I", BLR)
+        thunk_base = {}
+        for name, op in (("__save_fpr", 54), ("__restore_fpr", 50), ("__save_gpr", 36), ("__restore_gpr", 32)):
+            while len(code) % 16:
+                code += b"\0\0\0\0"
+            thunk_base[name] = base + len(code)
+            for k, reg in enumerate(range(14, 32)):
+                code += ins(op, reg, 11, -(18 - k) * 8)
+            code += struct.pack(">I", BLR)
+        dol = bytearray(dol_with_text(bytes(code), base))
+        struct.pack_into(">I", dol, 0xE0, entry)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = os.path.join(tmp, "SOUP01")
+            os.makedirs(cfg)
+            with open(os.path.join(cfg, "symbols.txt"), "w") as fh:
+                fh.write(f"__start = .init:0x{entry:08X}; // type:function size:0x40\n")
+                fh.write(f"__init_registers = .init:0x{base + 0x40:08X}; // type:function size:0x14 puerto:supuesta\n")
+                for name, a in thunk_base.items():
+                    fh.write(f"{name} = .text:0x{a:08X}; // type:function size:0x4C\n")
+            pre = os.path.join(tmp, "pre")
+            os.makedirs(pre)
+            with open(os.path.join(pre, "main_rels.dol"), "wb") as fh:
+                fh.write(dol)
+            with open(os.path.join(pre, "MAP_rels.txt"), "w") as fh:
+                fh.write("# rels\n81800000 daPlayer_ctor\n")
+            ws = os.path.join(tmp, "ws")
+            os.makedirs(os.path.join(ws, "translator"))
+            info = ss_proyecto.make_project(pre, cfg, ws, "SOUP01", sondeo=True)
+            self.assertEqual((info["sda_base"], info["sda2_base"]), ("80576E60", "80579E40"))
+            self.assertEqual(info["thunks"]["_save_gpr_"], f"{thunk_base['__save_gpr']:08X}")
+            proj = os.path.join(ws, "projects", "skyward-soup01")
+            yml = read_text(os.path.join(proj, "recomp.yml"))
+            self.assertIn("size: 0x02400000", yml)
+            self.assertIn("allow_unsupported_instructions: true", yml)
+            self.assertIn(f"- 0x{entry:08X}", yml)
+            mp = read_text(os.path.join(proj, "MAP.txt"))
+            self.assertIn(f"{thunk_base['__save_gpr']:08x} _save_gpr_14", mp)
+            self.assertIn(f"{thunk_base['__restore_fpr'] + 17 * 4:08x} _rest_fpr_31", mp)
+            self.assertNotIn(" __save_gpr\n", mp)      # en esa dirección manda el nombre del thunk
+            self.assertIn("81800000 daPlayer_ctor", mp)
+            self.assertTrue(os.path.isfile(os.path.join(ws, "Assets", "skyward", "SOUP01", "main_rels.dol")))
+            # informe: trampas UNDEFINED en el C++ generado
+            fdir = os.path.join(tmp, "functions")
+            os.makedirs(fdir)
+            with open(os.path.join(fdir, "f.cpp"), "w") as fh:
+                fh.write('UNDEFINED(0x80006044u, 0x7C0004ACu, "sync | x");\n'
+                         'UNDEFINED(0x81800010u, 0x4C000064u, "rfi");\n')
+            hle = os.path.join(tmp, "hle.json")
+            with open(hle, "w") as fh:
+                json.dump({"sustituciones": [{"dir": f"{base + 0x40:08X}", "destino": "nativo",
+                                              "modulo": "tuna_os"}]}, fh)
+            out = os.path.join(tmp, "inf.md")
+            sys.argv = ["x", fdir, "--map", os.path.join(proj, "MAP.txt"), "--hle", hle, "-o", out]
+            informe.main()
+            md = read_text(out)
+            self.assertIn("en **2** funciones", md)
+            self.assertIn("plan nativo de Tuna (no se traducen): **1**", md)
+            self.assertIn("`daPlayer_ctor`", md)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Fase 1: arma el proyecto del traductor de WiiCompiled para Skyward Sword.
+
+  ss_proyecto.py --prelink /mnt/c/juegos/SOUP01/tuna --config config/SOUP01 \\
+      --ws /mnt/c/tuna-kart/third_party/wiicompiled-tuna [--juego SOUP01]
+
+Usa la copia de WiiCompiled de Tuna Kart (su traductor), pero en un proyecto y
+unas carpetas propias, sin tocar lo de Mario Kart:
+
+  <ws>/Assets/skyward/<juego>/main_rels.dol     el DOL con los RELs pre-enlazados
+  <ws>/projects/skyward-<juego>/recomp.yml       el proyecto
+  <ws>/projects/skyward-<juego>/MAP.txt          funciones del DOL (portadas) + RELs
+  <ws>/projects/skyward-<juego>/native/          sustituciones nativas (vacía en la fase 1)
+  <ws>/generated-skyward-<juego>/                lo que genera el traductor
+
+Lo que sale de aquí deriva de TU disco: no se sube a GitHub.
+
+Detalles:
+* memory.size = 0x02400000: la RAM de la Wii más la ventana de los RELs
+  (0x81800000-0x82400000, ver rel_prelink.py).
+* sda_base/sda2_base (r13/r2) se leen de los lis/ori de __init_registers.
+* Los "thunks" de CodeWarrior (_savegpr_14.._restfpr_31) son etiquetas, no
+  funciones, en el decomp. El traductor los reconoce por nombre
+  (_save_gpr_N, _rest_gpr_N, _save_fpr_N, _rest_fpr_N): aquí se calculan a
+  partir de __save_gpr y compañía y se comprueban instrucción por instrucción
+  en tu DOL (stw/lwz/stfd/lfd rN, x(r11)).
+* La fase 1 no lleva sustituciones nativas: el traductor dirá qué funciones
+  tienen instrucciones que no sabe traducir (las del SDK que Tuna hará en
+  nativo). `ss_informe_traduccion.py` lo resume.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import rel_prelink  # noqa: E402
+
+SYM = re.compile(r'^(\S+) = (\.\w+):0x([0-9A-Fa-f]+); // type:function size:0x([0-9A-Fa-f]+)')
+REL_WINDOW_END = 0x82400000
+# familia del traductor -> (función de CodeWarrior, opcode, ¿coma flotante?)
+THUNKS = {
+    "_save_fpr_": ("__save_fpr", 54),     # stfd fN, d(r11)
+    "_rest_fpr_": ("__restore_fpr", 50),  # lfd  fN, d(r11)
+    "_save_gpr_": ("__save_gpr", 36),     # stw  rN, d(r11)
+    "_rest_gpr_": ("__restore_gpr", 32),  # lwz  rN, d(r11)
+}
+
+
+class ProyectoError(Exception):
+    pass
+
+
+def _lines(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.readlines()
+
+
+class Image:
+    """Lectura de palabras del DOL por dirección."""
+
+    def __init__(self, dol_bytes):
+        self.dol = rel_prelink.Dol(dol_bytes)
+        self.data = dol_bytes
+
+    def word(self, addr):
+        d = self.dol
+        for i in range(18):
+            if d.sizes[i] and d.addrs[i] <= addr < d.addrs[i] + d.sizes[i] - 3:
+                return struct.unpack_from(">I", self.data, d.offs[i] + addr - d.addrs[i])[0]
+        return None
+
+    def text_segments(self):
+        d = self.dol
+        return [(d.addrs[i], d.sizes[i]) for i in range(7) if d.sizes[i]]
+
+
+def read_symbols(path):
+    out = []
+    for line in _lines(path):
+        m = SYM.match(line)
+        if m:
+            out.append((int(m[3], 16), int(m[4], 16), m[1]))
+    return out
+
+
+def sda_bases(img, init_registers):
+    """r13 y r2 de los lis/ori (o addi) de __init_registers."""
+    regs = {}
+    for k in range(40):
+        w = img.word(init_registers + 4 * k)
+        if w is None:
+            break
+        op, rt, ra, imm = w >> 26, (w >> 21) & 31, (w >> 16) & 31, w & 0xFFFF
+        if op == 15 and ra == 0 and rt in (2, 13):                  # lis rT, imm
+            regs[rt] = imm << 16
+        elif op == 24 and rt == ra and ra in regs:                   # ori rA, rA, imm
+            regs[ra] |= imm
+        elif op == 14 and rt == ra and rt in regs:                   # addi rT, rT, simm
+            regs[rt] = (regs[rt] + (imm - 0x10000 if imm & 0x8000 else imm)) & 0xFFFFFFFF
+        if w == 0x4E800020:
+            break
+    if 2 not in regs or 13 not in regs:
+        raise ProyectoError(f"no encuentro lis/ori de r2 y r13 en __init_registers ({init_registers:08X})")
+    return regs[13], regs[2]
+
+
+def find_init_registers(img, symbols, entry):
+    for addr, _size, name in symbols:
+        if name == "__init_registers":
+            try:
+                sda_bases(img, addr)
+                return addr
+            except ProyectoError:
+                break
+    # respaldo: el primer bl desde el punto de entrada que cargue r2 y r13
+    for k in range(64):
+        w = img.word(entry + 4 * k)
+        if w is not None and w >> 26 == 18 and w & 3 == 1:
+            d = w & 0x03FFFFFC
+            if d & 0x02000000:
+                d -= 0x04000000
+            target = (entry + 4 * k + d) & 0xFFFFFFFF
+            try:
+                sda_bases(img, target)
+                return target
+            except ProyectoError:
+                continue
+    raise ProyectoError("no encuentro __init_registers")
+
+
+def thunk_ok(img, base, opcode):
+    for k, reg in enumerate(range(14, 32)):
+        w = img.word(base + 4 * k)
+        if w is None or w >> 26 != opcode or (w >> 21) & 31 != reg or (w >> 16) & 31 != 11:
+            return False
+    return True
+
+
+def find_thunks(img, symbols):
+    """-> {prefijo: dirección de N=14}; comprueba las 18 instrucciones."""
+    by_name = {}
+    for addr, _s, name in symbols:
+        by_name.setdefault(name, addr)
+    out = {}
+    for prefix, (func, opcode) in THUNKS.items():
+        base = by_name.get(func)
+        if base is not None and thunk_ok(img, base, opcode):
+            out[prefix] = base
+            continue
+        # no está o no cuadra: buscarlo en todo el código
+        for seg_addr, seg_size in img.text_segments():
+            a = seg_addr
+            while a < seg_addr + seg_size - 72:
+                if thunk_ok(img, a, opcode):
+                    out[prefix] = a
+                    break
+                a += 4
+            if prefix in out:
+                break
+        if prefix not in out:
+            raise ProyectoError(f"no encuentro {func} (thunks {prefix}14..31) en tu DOL")
+    return out
+
+
+def build_map(symbols, rel_map_path, thunks):
+    entries = {}
+    for addr, _size, name in symbols:
+        entries.setdefault(addr, name)
+    if rel_map_path and os.path.isfile(rel_map_path):
+        for line in _lines(rel_map_path):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            a, _, name = line.partition(" ")
+            entries.setdefault(int(a, 16), name.strip() or f"0x{a}")
+    # los thunks llevan el nombre que reconoce el traductor (y nada más en esa dirección)
+    for prefix, base in thunks.items():
+        for k, reg in enumerate(range(14, 32)):
+            entries[base + 4 * k] = f"{prefix}{reg}"
+    return entries
+
+
+def write_yaml(path, juego, sha, entry, sda, sda2, proj_rel, sondeo=False):
+    pid = f"skyward-{juego.lower()}"
+    region = {"P": "P", "E": "E", "J": "J"}.get(juego[3:4], "P")
+    text = f"""schema_version: 1
+workspace_root: ../..
+
+# Zelda Skyward Sword ({juego}) para Tuna Skyward. Generado por tools/ss_proyecto.py:
+# no lo edites a mano, vuelve a generarlo. Deriva de TU disco: no se sube.
+project:
+  id: {pid}
+  display_name: Tuna Skyward {juego}
+  game_id: {juego}
+  region: {region}
+  base_manifest_format: skyward-recomp-base-manifest
+  base_manifest_stem: skyward_base
+
+memory:
+  base: 0x80000000
+  # RAM de la Wii + ventana de los RELs pre-enlazados (0x81800000-0x82400000)
+  size: 0x{REL_WINDOW_END - 0x80000000:08X}
+  sda_base: 0x{sda:08X}
+  sda2_base: 0x{sda2:08X}
+
+inputs:
+  dol:
+    path: Assets/skyward/{juego}/main_rels.dol
+    sha256: {sha}
+
+translation:
+  entry_points:
+    - 0x{entry:08X}
+  function_map:
+    path: {proj_rel}/MAP.txt
+  # sondeo (fase 1): las instrucciones que no sabe traducir quedan como trampas
+  # UNDEFINED(...) para listarlas todas de una vez; una compilación así no sirve
+  allow_unsupported_instructions: {"true" if sondeo else "false"}
+
+runtime:
+  # fase 1: sin sustituciones nativas (las de Mario Kart no valen aquí)
+  native_registration_root: {proj_rel}/native
+  native_index: {proj_rel}/native-index.json
+  native_abi_directories: []
+
+output:
+  root: generated-{pid}
+  functions: functions
+  runtime_config: RuntimeConfig.h
+  data_initializer: data_sections_init.cpp
+  base_manifest: ../build/{pid}/skyward_base_manifest.json
+"""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def make_project(prelink, config, ws, juego, sondeo=False):
+    dol_path = os.path.join(prelink, "main_rels.dol")
+    if not os.path.isfile(dol_path):
+        raise ProyectoError(f"falta {dol_path}: corre antes tools/rel_prelink.py")
+    if not os.path.isdir(os.path.join(ws, "translator")):
+        raise ProyectoError(f"{ws} no parece la copia de WiiCompiled (falta translator/)")
+    with open(dol_path, "rb") as fh:
+        dol_bytes = fh.read()
+    img = Image(dol_bytes)
+    entry = img.dol.entry
+    symbols = read_symbols(os.path.join(config, "symbols.txt"))
+    init_regs = find_init_registers(img, symbols, entry)
+    sda, sda2 = sda_bases(img, init_regs)
+    thunks = find_thunks(img, symbols)
+    entries = build_map(symbols, os.path.join(prelink, "MAP_rels.txt"), thunks)
+
+    pid = f"skyward-{juego.lower()}"
+    proj_rel = f"projects/{pid}"
+    proj = os.path.join(ws, proj_rel)
+    os.makedirs(os.path.join(proj, "native"), exist_ok=True)
+    with open(os.path.join(proj, "native", "LEEME.txt"), "w", encoding="utf-8") as fh:
+        fh.write("Sustituciones nativas de Tuna Skyward. Vacía en la fase 1.\n")
+    assets = os.path.join(ws, "Assets", "skyward", juego)
+    os.makedirs(assets, exist_ok=True)
+    shutil.copyfile(dol_path, os.path.join(assets, "main_rels.dol"))
+    with open(os.path.join(proj, "MAP.txt"), "w", encoding="utf-8") as fh:
+        fh.write(f"# {juego}: funciones del DOL (símbolos de zeldaret/ss portados) + RELs pre-enlazados\n")
+        for a in sorted(entries):
+            fh.write(f"{a:08x} {entries[a]}\n")
+    write_yaml(os.path.join(proj, "recomp.yml"), juego, hashlib.sha256(dol_bytes).hexdigest(),
+               entry, sda, sda2, proj_rel, sondeo)
+    info = {"proyecto": f"{proj_rel}/recomp.yml", "entrada": f"{entry:08X}", "sda_base": f"{sda:08X}",
+            "sda2_base": f"{sda2:08X}", "init_registers": f"{init_regs:08X}",
+            "thunks": {k: f"{v:08X}" for k, v in thunks.items()}, "funciones_en_map": len(entries)}
+    with open(os.path.join(proj, "proyecto.json"), "w", encoding="utf-8") as fh:
+        json.dump(info, fh, indent=1)
+    return info
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--prelink", required=True, help="salida de rel_prelink.py (main_rels.dol, MAP_rels.txt)")
+    ap.add_argument("--config", required=True, help="config/SOUP01 (o third_party/ss/config/SOUE01)")
+    ap.add_argument("--ws", required=True, help="copia de WiiCompiled de Tuna Kart (third_party/wiicompiled-tuna)")
+    ap.add_argument("--juego", default="SOUP01")
+    ap.add_argument("--sondeo", action="store_true",
+                    help="deja como trampas las instrucciones que no sabe traducir, para listarlas todas")
+    a = ap.parse_args()
+    try:
+        info = make_project(a.prelink, a.config, a.ws, a.juego, a.sondeo)
+    except ProyectoError as e:
+        sys.exit(f"ss_proyecto: {e}")
+    print(json.dumps(info, indent=1, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
