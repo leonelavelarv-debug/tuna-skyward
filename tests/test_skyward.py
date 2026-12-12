@@ -24,6 +24,7 @@ import ss_informe_traduccion as informe  # noqa: E402
 import ss_proyecto  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "tools", "runtime"))
 import xref_gaddr  # noqa: E402
+import ss_runtime  # noqa: E402
 
 rnd = random.Random(7)
 
@@ -560,6 +561,108 @@ class Skyward(unittest.TestCase):
             res = json.loads(read_text(out))
             self.assertEqual(res["80390010"]["destino"], "80571234")
             self.assertEqual(res["80390010"]["confianza"], "alta")
+
+    def test_ss_runtime(self):
+        """Copia del runtime con una sustitución movida, una variable movida,
+        kFacts de SOUP01, la ventana de 12 MiB y tuna_rel; el C++ de tuna_rel
+        compila contra encabezados de imitación."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = os.path.join(tmp, "ws")
+            rt = os.path.join(ws, "runtime")
+            files = {
+                "src/hle/os/os_thread.cpp":
+                    "extern \"C\" void OSCreateThread_HLE_801a9e84(CpuContext* ctx) { (void)MKW_GADDR(80390010); }\n"
+                    "PPC_NATIVE_OVERRIDE_VOID(801A9E84, OSCreateThread_HLE_801a9e84, (CpuContext* ctx), (ctx));\n"
+                    "PPC_NATIVE_OVERRIDE_VOID(801B0000, RareMkwThing_HLE_801b0000, (CpuContext* ctx), (ctx));\n",
+                "src/system_bridge.cpp":
+                    "const uint32_t ctorStart = MKW_GADDR(8088F400);\nconst uint32_t ctorEnd = MKW_GADDR(8088F704);\n",
+                "src/memory.cpp":
+                    'config.regions.push_back(RegionConfig{\n        .name = "MEM1_KAMEK_OVERLAY",\n'
+                    '        .baseAddress = 0x81800000,\n        .sizeBytes = 0x200000,\n    });\n',
+                "include/guest_abi/guest_region.h":
+                    '    {"RMCP01", \'P\', 0x524D4350u, 1u, 0x80399180u, "EUR", "RVL-001(EUR)", "LEH", "PAL", "EU"},\n',
+                "include/system_bridge.h": "inline constexpr uint32_t kDefaultEntryAddress = 0x800060A4u;\n",
+                "game/runtime_config_values.cpp": '#include "generated/RuntimeConfig.h"\n',
+            }
+            for rel, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(rt, rel)), exist_ok=True)
+                with open(os.path.join(rt, rel), "w") as fh:
+                    fh.write(text)
+            os.makedirs(os.path.join(ws, "projects", "skyward-soup01"))
+            with open(os.path.join(ws, "projects", "skyward-soup01", "recomp.yml"), "w") as fh:
+                fh.write("runtime:\n  native_registration_root: projects/skyward-soup01/native\n"
+                         "  native_abi_directories: []\n")
+            sym = os.path.join(tmp, "soup01.txt")
+            with open(sym, "w") as fh:
+                fh.write("__start = .init:0x80004050; // type:function size:0x168\n"
+                         "OSCreateThread = .text:0x80350000; // type:function size:0x26C\n"
+                         "OSLink = .text:0x80360000; // type:function size:0x10\n"
+                         "OSLinkFixed = .text:0x80360010; // type:function size:0x10\n"
+                         "OSUnlink = .text:0x80360020; // type:function size:0x10\n"
+                         "RareMkwThing = .text:0x80370000; // type:function size:0x10 puerto:dudosa\n")
+            mkw = os.path.join(tmp, "mkw.txt")
+            with open(mkw, "w") as fh:
+                fh.write("OSCreateThread = .text:0x801A9E84; // type:function size:0x26C\n"
+                         "RareMkwThing = .text:0x801B0000; // type:function size:0x10\n"
+                         "lbl_80390010 = .bss:0x80390010; // type:object size:0x4\n")
+            xref = os.path.join(tmp, "xref.json")
+            with open(xref, "w") as fh:
+                json.dump({"80390010": {"destino": "80571234", "confianza": "alta"},
+                           "ARENA_LO": {"destino": "805A0000", "confianza": "alta"},
+                           "__funciones_por_bytes__": {}}, fh)
+            slots = os.path.join(tmp, "slots.json")
+            with open(slots, "w") as fh:
+                json.dump({"ventana": ["81800000", "82400000"], "codigo_hasta": "81F8B810",
+                           "datos_hasta": "8210972C", "modulos": [
+                               {"nombre": "d_a_bNP", "id": 9, "prolog": "81800020", "epilog": "81800040",
+                                "unresolved": "81800060", "secciones": [
+                                    {"indice": 1, "dir": "81800000", "tam": 128, "tipo": "codigo"},
+                                    {"indice": 2, "dir": "81F8B820", "tam": 16, "tipo": "datos"},
+                                    {"indice": 3, "dir": "82000000", "tam": 32, "tipo": "bss"}]},
+                               {"nombre": "d_a_aNP", "id": 3, "prolog": "81800100", "epilog": "0",
+                                "unresolved": "0", "secciones": [
+                                    {"indice": 1, "dir": "81800100", "tam": 64, "tipo": "codigo"}]}]}, fh)
+            ss_runtime.main(["--workspace", ws, "--symbols", sym, "--xref", xref, "--mkw-symbols", mkw,
+                             "--slots", slots])
+            out = os.path.join(ws, "runtime-skyward-soup01")
+            thr = read_text(os.path.join(out, "src/hle/os/os_thread.cpp"))
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80350000, OSCreateThread_HLE_801a9e84", thr)
+            self.assertIn("MKW_GADDR(80571234)", thr)
+            self.assertIn("TUNA_SS_OFF_OVERRIDE_VOID(801B0000", thr)     # el símbolo es dudoso: se apaga
+            self.assertIn('"SOUP01", \'P\', 0x534F5550u, 1u, 0x805A0000u',
+                          read_text(os.path.join(out, "include/guest_abi/guest_region.h")))
+            self.assertIn("0x80004050u", read_text(os.path.join(out, "include/system_bridge.h")))
+            self.assertIn("0xC00000, // tuna skyward", read_text(os.path.join(out, "src/memory.cpp")))
+            self.assertIn("generated-skyward-soup01/RuntimeConfig.h",
+                          read_text(os.path.join(out, "game/runtime_config_values.cpp")))
+            self.assertIn("constexpr uint32_t ctorStart = 0", read_text(os.path.join(out, "src/system_bridge.cpp")))
+            self.assertIn("runtime-skyward-soup01/src",
+                          read_text(os.path.join(ws, "projects", "skyward-soup01", "recomp.yml")))
+            self.assertFalse(os.path.exists(os.path.join(ws, "runtime-skyward-soup01.nuevo")))
+            # el original no se toca
+            self.assertIn("801A9E84", read_text(os.path.join(rt, "src/hle/os/os_thread.cpp")))
+            # tuna_rel compila (encabezados de imitación)
+            import shutil as _sh
+            import subprocess
+            cxx = _sh.which("clang++") or _sh.which("g++")
+            if cxx:
+                stub = os.path.join(tmp, "stub")
+                os.makedirs(stub)
+                with open(os.path.join(stub, "hle_stubs.h"), "w") as fh:
+                    fh.write("#pragma once\n#include <cstdint>\n#define PPC_NATIVE_OVERRIDE_VOID(a, n, al, cl) "
+                             "[[maybe_unused]] static void native_signature_##a al { n cl; }\n")
+                with open(os.path.join(stub, "memory.h"), "w") as fh:
+                    fh.write("#pragma once\n#include <cstdint>\n#include <cstddef>\nstruct Memory {\n"
+                             " static uint32_t Read32(uint32_t); static void Write32(uint32_t, uint32_t);\n"
+                             " static uint8_t* GetPointer(uint32_t, size_t); };\n")
+                with open(os.path.join(stub, "ppc_runtime.h"), "w") as fh:
+                    fh.write("#pragma once\n#include <cstdint>\nstruct CpuContext { uint32_t gpr[32]; };\n")
+                src = os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.cpp")
+                r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub, src],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                inc = read_text(os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.inc"))
+                self.assertLess(inc.index("// d_a_aNP"), inc.index("// d_a_bNP"))   # ordenados por id
 
 
 if __name__ == "__main__":

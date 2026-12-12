@@ -20,7 +20,8 @@ lleva sus símbolos a tu disco europeo.
 |---|---|---|
 | 0 | Inventario nativo/traducido, cocinado (U8, LZ10/11, TEX0/PLT0), RELs pre-enlazados en una ventana fija, símbolos al disco europeo | hecha, con pruebas sintéticas |
 | 1 | Proyecto del traductor (`main_rels.dol` + MAP + r13/r2 + thunks) y traducción | hecha: 77 020 funciones, 0 instrucciones sin traducir |
-| 2.1 | Inventario de las sustituciones nativas de WiiCompiled (hechas para MKW) y de sus variables (MKW_GADDR) en Skyward Sword | herramientas listas: falta correrlo en tu PC |
+| 2.1 | Inventario de las sustituciones nativas de WiiCompiled (hechas para MKW) y de sus variables (MKW_GADDR) en Skyward Sword | hecho con tu disco: 238 de 278 por nombre, 96 variables por referencias |
+| 2.2 | Copia del runtime llevada a SOUP01 (`preparar_runtime.sh`), compilación x86 (`compilar.sh`) y arranque (`arrancar.sh`) | herramientas listas: falta correrlo en tu PC |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)
@@ -51,6 +52,8 @@ python3 skyward.py cook $D -o skyward.pak
 | `tools/ss_proyecto.py`, `scripts/traducir.sh` | Fase 1: proyecto de WiiCompiled (copia de Tuna Kart) y traducción |
 | `tools/ss_informe_traduccion.py` | Qué instrucciones no supo traducir, por función, y si ya están en el plan nativo |
 | `tools/runtime/`, `scripts/hle_inventario.sh` | Fase 2: sustituciones nativas del runtime llevadas a Skyward Sword (de las herramientas del port de Galaxy 2 de Tuna) |
+| `tools/runtime/ss_runtime.py`, `scripts/preparar_runtime.sh` | Copia del runtime para Skyward Sword: sustituciones y variables movidas, kFacts, ventana de RELs de 12 MiB y `tuna_rel` (OSLink nativo) |
+| `scripts/compilar.sh`, `scripts/arrancar.sh` | Compilar para la PC (WSL) y la primera prueba de arranque |
 | `docs/` | Arquitectura e informes |
 | `tests/` | Pruebas sin datos de Nintendo |
 

@@ -186,9 +186,19 @@ def build_map(symbols, rel_map_path, thunks):
     return entries
 
 
-def write_yaml(path, juego, sha, entry, sda, sda2, proj_rel, sondeo=False):
+def write_yaml(path, juego, sha, entry, sda, sda2, proj_rel, sondeo=False, runtime_rel=None):
     pid = f"skyward-{juego.lower()}"
     region = {"P": "P", "E": "E", "J": "J"}.get(juego[3:4], "P")
+    if runtime_rel:
+        runtime_block = (f"  # fase 2: la copia del runtime llevada a {juego} (tools/runtime/ss_runtime.py)\n"
+                         f"  native_registration_root: {runtime_rel}/src\n"
+                         f"  native_index: {proj_rel}/native-index.json\n"
+                         f"  native_abi_directories:\n    - {runtime_rel}/src/hle/gx_tuna\n")
+    else:
+        runtime_block = (f"  # fase 1: sin sustituciones nativas (las de Mario Kart no valen aquí)\n"
+                         f"  native_registration_root: {proj_rel}/native\n"
+                         f"  native_index: {proj_rel}/native-index.json\n"
+                         f"  native_abi_directories: []\n")
     text = f"""schema_version: 1
 workspace_root: ../..
 
@@ -224,11 +234,7 @@ translation:
   allow_unsupported_instructions: {"true" if sondeo else "false"}
 
 runtime:
-  # fase 1: sin sustituciones nativas (las de Mario Kart no valen aquí)
-  native_registration_root: {proj_rel}/native
-  native_index: {proj_rel}/native-index.json
-  native_abi_directories: []
-
+{runtime_block}
 output:
   root: generated-{pid}
   functions: functions
@@ -269,11 +275,13 @@ def make_project(prelink, config, ws, juego, sondeo=False):
         fh.write(f"# {juego}: funciones del DOL (símbolos de zeldaret/ss portados) + RELs pre-enlazados\n")
         for a in sorted(entries):
             fh.write(f"{a:08x} {entries[a]}\n")
+    runtime_rel = f"runtime-{pid}" if os.path.isdir(os.path.join(ws, f"runtime-{pid}", "src")) else None
     write_yaml(os.path.join(proj, "recomp.yml"), juego, hashlib.sha256(dol_bytes).hexdigest(),
-               entry, sda, sda2, proj_rel, sondeo)
+               entry, sda, sda2, proj_rel, sondeo, runtime_rel)
     info = {"proyecto": f"{proj_rel}/recomp.yml", "entrada": f"{entry:08X}", "sda_base": f"{sda:08X}",
             "sda2_base": f"{sda2:08X}", "init_registers": f"{init_regs:08X}",
-            "thunks": {k: f"{v:08X}" for k, v in thunks.items()}, "funciones_en_map": len(entries)}
+            "thunks": {k: f"{v:08X}" for k, v in thunks.items()}, "funciones_en_map": len(entries),
+            "runtime": runtime_rel or "sin sustituciones (fase 1)"}
     with open(os.path.join(proj, "proyecto.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=1)
     return info
