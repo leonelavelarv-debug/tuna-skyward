@@ -31,7 +31,10 @@ Detalles:
   comprobado (acaba en blr/bctr/b/rfi/trap), el código que sigue hasta la
   siguiente función conocida se añade al MAP como función (tuna_hueco_XXXXXXXX),
   y dentro del hueco también cada inicio alineado a 16 tras un final y relleno
-  de ceros o un prólogo (stwu r1 / mflr r0). Vale para el DOL y los RELs.
+  de ceros o un prólogo (stwu r1 / mflr r0). Además, en todo el código, cada
+  final seguido de ceros y de código alineado a 16 es un inicio de función
+  (aunque el puerto haya estirado la función anterior y la tape). Vale para
+  el DOL y los RELs.
 * La fase 1 no lleva sustituciones nativas: el traductor dirá qué funciones
   tienen instrucciones que no sabe traducir (las del SDK que Tuna hará en
   nativo). `ss_informe_traduccion.py` lo resume.
@@ -194,7 +197,39 @@ def fill_gaps(img, funcs, known):
                 j, pad = j + 4, True
             if j < nxt and j % 16 == 0 and (pad or is_prologue(img.word(j))):
                 found.add(j)
+    found |= padding_starts(img)
     return sorted(found - set(known))
+
+
+def padding_starts(img):
+    """Todo el código: un final (blr/bctr/b/rfi/trap o bl a algo que no vuelve)
+    seguido de relleno de ceros y luego código alineado a 16 es un inicio de
+    función. CodeWarrior nunca deja ceros dentro de una función, así que esto
+    vale aunque el puerto haya estirado la función anterior por encima."""
+    out = set()
+    d = img.dol
+    for i in range(7):
+        if not d.sizes[i]:
+            continue
+        base, off, n = d.addrs[i], d.offs[i], d.sizes[i] // 4
+        words = struct.unpack_from(">%dI" % n, img.data, off)
+        k = 0
+        while k < n:
+            if words[k] != 0:
+                k += 1
+                continue
+            z = k
+            while k < n and words[k] == 0:
+                k += 1
+            if z == 0 or k >= n:
+                continue
+            prev = words[z - 1]
+            if not (is_terminator(prev) or (prev >> 26 == 18 and prev & 1)):
+                continue
+            a = base + 4 * k
+            if a % 16 == 0:
+                out.add(a)
+    return out
 
 
 def sda_bases(img, init_registers):

@@ -519,7 +519,7 @@ class Skyward(unittest.TestCase):
 
     def test_proyecto_huecos(self):
         """Una función que el puerto no ubicó (solo se llega por vtable) entra al MAP
-        si la anterior acaba comprobada; no si la anterior es dudosa."""
+        si la anterior acaba comprobada, o si la delata el relleno de ceros."""
         W = lambda *ws: b"".join(struct.pack(">I", w) for w in ws)
         base = 0x80004000
         code = (W(0x38600000, 0x38800000, BLR, 0)               # 80004000 conocida (0xC) + relleno
@@ -531,10 +531,18 @@ class Skyward(unittest.TestCase):
         img = ss_proyecto.Image(dol_with_text(code, base))
         funcs = [(base, 0xC, "confirmada"), (base + 0x30, 0x8, "dudosa"), (base + 0x50, 0x8, "supuesta")]
         got = ss_proyecto.fill_gaps(img, funcs, {base: "a", base + 0x30: "b", base + 0x50: "c"})
-        self.assertEqual(got, [base + 0x10, base + 0x20])
-        # una función conocida que empieza dentro del tamaño de otra: no se inventa nada
-        got = ss_proyecto.fill_gaps(img, [(base, 0x2C, "supuesta")], {base: "a", base + 0x10: "x"})
-        self.assertEqual(got, [])
+        # 80004040 también: tras la dudosa no se mira el hueco, pero el relleno de ceros la delata
+        self.assertEqual(got, [base + 0x10, base + 0x20, base + 0x40])
+        # el puerto estiró la primera por encima de las desconocidas (redimensionada):
+        # el relleno de ceros tras un final las delata igual
+        got = ss_proyecto.fill_gaps(img, [(base, 0x30, "redimensionada")], {base: "a", base + 0x30: "b"})
+        self.assertIn(base + 0x30 + 0x10, got)     # 80004040, tras el relleno de la dudosa
+        self.assertIn(base + 0x10, got)             # blr + cero + código alineado
+        self.assertNotIn(base + 0x20, got)          # sin ceros delante: no se adivina
+        code2 = (W(0x38600000, BLR, 0, 0) + W(0x38600001, BLR, 0, 0) + W(0x38600002, BLR, 0, 0))
+        img2 = ss_proyecto.Image(dol_with_text(code2, base))
+        got = ss_proyecto.fill_gaps(img2, [(base, 0x28, "redimensionada")], {base: "a", base + 0x20: "c"})
+        self.assertEqual(got, [base + 0x10])        # la tapada en medio aparece
 
     def test_xref_gaddr(self):
         """Una variable sin nombre de MKW (MKW_GADDR) se encuentra en Skyward Sword
