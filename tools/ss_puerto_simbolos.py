@@ -267,7 +267,7 @@ def write_symbols(path, lines, ported, order):
             fh.write(f"{m[1]} = {m[2]}:0x{addr:08X}; // type:function size:0x{size:X}{m[5]}{tag}\n")
 
 
-def write_splits(src, dst, funcs_by_sec, ported):
+def write_splits(src, dst, funcs_by_sec, ported, keep_data=False):
     """Rangos .text/.init movidos con el desplazamiento de la función más cercana."""
     table = {}
     for sec, fl in funcs_by_sec.items():
@@ -297,7 +297,11 @@ def write_splits(src, dst, funcs_by_sec, ported):
                     continue
                 fo.write(f"{m[1]}{m[2]}{m[3]}start:0x{ns:08X} end:0x{ne + 4:08X}{m[6]}\n")
             elif re.match(r'^\s+\.\w+\s+start:', line):
-                continue  # datos: no se portan (el traductor y el HLE usan funciones)
+                # datos: no se portan (el traductor y el HLE usan funciones). En los
+                # RELs se dejan como en EE. UU. (offsets dentro de su sección): solo
+                # sirven para que ss_inventario mida el tamaño aproximado
+                if keep_data:
+                    fo.write(line)
             else:
                 fo.write(line)
 
@@ -397,7 +401,7 @@ def port(dol_bytes, rels, cfg, out_dir):
         stats["rels"][r.name] = st
         write_symbols(os.path.join(dst, "symbols.txt"), rl, rp,
                       sorted(allnames, key=lambda n: (rl[n][2], rp[n][0] if rp[n][0] is not None else 1 << 40)))
-        write_splits(os.path.join(src, "splits.txt"), os.path.join(dst, "splits.txt"), rf, rp)
+        write_splits(os.path.join(src, "splits.txt"), os.path.join(dst, "splits.txt"), rf, rp, keep_data=True)
     with open(os.path.join(out_dir, "puerto.json"), "w", encoding="utf-8") as fh:
         json.dump(stats, fh, indent=1, ensure_ascii=False)
     return stats
