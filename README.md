@@ -55,6 +55,7 @@ python3 skyward.py cook $D -o skyward.pak
 | `tools/runtime/ss_runtime.py`, `scripts/preparar_runtime.sh` | Copia del runtime para Skyward Sword: sustituciones y variables movidas, kFacts, ventana de RELs de 12 MiB y `tuna_rel` (OSLink nativo) |
 | `scripts/compilar.sh`, `scripts/arrancar.sh` | Compilar para la PC (WSL) y la primera prueba de arranque |
 | `scripts/volcar_hilos.sh` | Si el arranque se queda quieto: pila de todos los hilos con gdb |
+| `scripts/diagnostico.sh` | Junta hilos, registro de arranque y PORT.md en `Downloads\skyward_diagnostico.txt` |
 | `docs/` | Arquitectura e informes |
 | `tests/` | Pruebas sin datos de Nintendo |
 

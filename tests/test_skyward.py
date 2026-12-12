@@ -602,7 +602,11 @@ class Skyward(unittest.TestCase):
                          "OSLink = .text:0x80360000; // type:function size:0x10\n"
                          "OSLinkFixed = .text:0x80360010; // type:function size:0x10\n"
                          "OSUnlink = .text:0x80360020; // type:function size:0x10\n"
-                         "RareMkwThing = .text:0x80370000; // type:function size:0x10 puerto:dudosa\n")
+                         "RareMkwThing = .text:0x80370000; // type:function size:0x10 puerto:dudosa\n"
+                         "tryLaunchMovie__4MplsFv = .text:0x80006D60; // type:function size:0x60\n"
+                         "forceLaunchMovie__4MplsFv = .text:0x80006DC0; // type:function size:0x48\n"
+                         "SCGetMplsMoviePlay = .text:0x803D6E90; // type:function size:0x3C\n"
+                         "OSExecl = .text:0x803A7870; // type:function size:0x158 puerto:dudosa\n")
             mkw = os.path.join(tmp, "mkw.txt")
             with open(mkw, "w") as fh:
                 fh.write("OSCreateThread = .text:0x801A9E84; // type:function size:0x26C\n"
@@ -645,6 +649,11 @@ class Skyward(unittest.TestCase):
             self.assertIn("runtime-skyward-soup01/src",
                           read_text(os.path.join(ws, "projects", "skyward-soup01", "recomp.yml")))
             self.assertFalse(os.path.exists(os.path.join(ws, "runtime-skyward-soup01.nuevo")))
+            ss = read_text(os.path.join(out, "src/hle/os/tuna_ss_skyward-soup01.cpp"))
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80006D60, TunaSS_MplsTryLaunchMovie_80006d60", ss)
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803D6E90, TunaSS_SCGetMplsMoviePlay_803d6e90", ss)
+            self.assertNotIn("803A7870", ss)                                  # OSExecl dudoso: no se toca
+            self.assertIn("OSExecl sin dirección confirmada", read_text(os.path.join(out, "PORT.md")))
             # el original no se toca
             self.assertIn("801A9E84", read_text(os.path.join(rt, "src/hle/os/os_thread.cpp")))
             # tuna_rel compila (encabezados de imitación)
@@ -665,6 +674,10 @@ class Skyward(unittest.TestCase):
                     fh.write("#pragma once\n#include <cstdint>\nstruct CpuContext { uint32_t gpr[32]; };\n")
                 src = os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.cpp")
                 r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub, src],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                ss = os.path.join(out, "src/hle/os/tuna_ss_skyward-soup01.cpp")
+                r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub, ss],
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 inc = read_text(os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.inc"))

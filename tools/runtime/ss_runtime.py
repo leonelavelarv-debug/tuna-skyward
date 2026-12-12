@@ -26,6 +26,8 @@ Kart no se toca) y en ella:
   restaura los datos iniciales del módulo en su sitio fijo, pone a cero su
   bss y escribe en el encabezado las direcciones fijas (secciones, prolog,
   epilog). El prolog que llama el juego es el traducido.
+* tuna_ss: sustituciones propias de Skyward Sword (el video de Wii
+  MotionPlus del arranque y OSExecl, que aquí no pueden correr).
 * PORT.md con todo lo hecho y lo que queda con direcciones de Mario Kart.
 Y cambia projects/skyward-<juego>/recomp.yml para que el traductor use esa copia.
 
@@ -616,6 +618,79 @@ def write_tuna_rel(dst_rt, slots, symbols, juego, pid):
     return syms, len(mods)
 
 
+SS_CPP = r"""// Generado por tuna-skyward/tools/runtime/ss_runtime.py: no editar a mano.
+// Sustituciones propias de Skyward Sword ({juego}).
+//
+// Al arrancar, main() llama a Mpls::tryLaunchMovie: si SCGetMplsMoviePlay()
+// dice que la consola nunca vio el video de Wii MotionPlus, el juego hace
+// OSExecl("/sys/mpls_movie/player.dol"). Eso apaga los dispositivos y espera
+// a que lo haga IOS, que aquí no existe: el hilo del juego se queda girando
+// en __OSShutdownDevices para siempre. En el port no hay video ni reinicio.
+#include "hle_stubs.h"
+#include "memory.h"
+#include "ppc_runtime.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+namespace {{
+[[maybe_unused]] std::string GuestString(uint32_t addr) {{
+    std::string out;
+    if (addr < 0x80000000u) return out;
+    for (uint32_t i = 0; i < 256; ++i) {{
+        const char c = static_cast<char>(*Memory::GetPointer(addr + i, 1));
+        if (c == 0) break;
+        out.push_back(c);
+    }}
+    return out;
+}}
+}} // namespace
+
+{funcs}
+"""
+
+SS_FUNCS = {
+    # nombre en symbols.txt: (función nativa, cuerpo)
+    "SCGetMplsMoviePlay": ("TunaSS_SCGetMplsMoviePlay",
+                           "ctx->gpr[3] = 1;   // el video de MotionPlus ya se vio"),
+    "tryLaunchMovie__4MplsFv": ("TunaSS_MplsTryLaunchMovie",
+                                "(void)ctx;\n    std::fprintf(stderr, \"[tuna-ss] Mpls::tryLaunchMovie: sin video de "
+                                "MotionPlus, sigue el arranque\\n\");"),
+    "forceLaunchMovie__4MplsFv": ("TunaSS_MplsForceLaunchMovie",
+                                  "(void)ctx;\n    std::fprintf(stderr, \"[tuna-ss] Mpls::forceLaunchMovie: el video "
+                                  "de MotionPlus no está en el port\\n\");"),
+    "OSExecl": ("TunaSS_OSExecl",
+                "std::fprintf(stderr, \"[tuna-ss] OSExecl(\\\"%s\\\"): el port no puede arrancar otro programa; "
+                "se cierra en vez de quedarse colgado\\n\", GuestString(ctx->gpr[3]).c_str());\n"
+                "    std::fflush(stderr);\n    std::_Exit(3);"),
+}
+
+
+def write_ss_hle(dst_rt, symbols, juego, pid, taken):
+    """tuna_ss_<pid>.cpp: sustituciones propias del juego. Devuelve [(nombre, dir o motivo)]."""
+    found = {}
+    for addr, name, _size, typ in hle_remap.read_symbols(symbols):   # sin los "puerto:" dudosos
+        if typ == "function" and name in SS_FUNCS:
+            found.setdefault(name, []).append(addr)
+    funcs, regs, rep = [], [], []
+    for name, (native, body) in SS_FUNCS.items():
+        addrs = found.get(name, [])
+        if len(addrs) != 1:
+            rep.append((name, "sin dirección confirmada" if not addrs else "aparece %d veces" % len(addrs)))
+            continue
+        if addrs[0] in taken:
+            rep.append((name, "ya la sustituye %s" % ", ".join(taken[addrs[0]])))
+            continue
+        funcs.append('extern "C" void %s_%08x(CpuContext* ctx) {\n    %s\n}' % (native, addrs[0], body))
+        regs.append("PPC_NATIVE_OVERRIDE_VOID(%08X, %s_%08x, (CpuContext* ctx), (ctx));" % (addrs[0], native, addrs[0]))
+        rep.append((name, "%08X" % addrs[0]))
+    with open(os.path.join(dst_rt, "src", "hle", "os", "tuna_ss_%s.cpp" % pid), "w", encoding="utf-8") as fh:
+        fh.write(SS_CPP.format(juego=juego, funcs="\n\n".join(funcs) + "\n\n" + "\n".join(regs)))
+    return rep
+
+
 def point_project(ws, pid):
     yml = os.path.join(ws, "projects", pid, "recomp.yml")
     if not os.path.isfile(yml):
@@ -707,6 +782,10 @@ def main(argv=None):
     clash = {n: taken[v] for n, v in rel_syms.items() if v in taken}
     if clash:
         raise SystemExit("tuna_rel choca con sustituciones que ya existen: %s" % clash)
+    ss_hle = write_ss_hle(dst_rt, a.symbols, a.juego, pid, taken)
+    if not any(n in ("tryLaunchMovie__4MplsFv", "SCGetMplsMoviePlay") and v[:1].isdigit() for n, v in ss_hle):
+        print("AVISO: ni Mpls::tryLaunchMovie ni SCGetMplsMoviePlay tienen sustitución: el arranque "
+              "se colgará en OSExecl (video de MotionPlus)")
     pending = [g for g in gaddrs if not hle_remap.MKW_ONLY.search(g["file"]) and g.get("clase") != "único"]
     real = [g for g in pending if not g.get("clase", "").startswith("MKW")]
     md = ["# runtime-%s: WiiCompiled llevado a Skyward Sword (%s)" % (pid, a.juego), "",
@@ -726,7 +805,8 @@ def main(argv=None):
           "| NANDMove | %s |" % nmove,
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
-              nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]), "",
+              nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),
+          "| tuna_ss (video de MotionPlus, OSExecl) | %s |" % "; ".join("%s %s" % x for x in ss_hle), "",
           "## Movidas", "", "| Archivo | MKW PAL | Skyward Sword | Función |", "|---|---|---|---|"]
     md += ["| `%s` | %08X | %08X | `%s` |" % (f, p, n, nm) for _, f, p, n, nm in moved]
     md += ["", "## Apagadas", "", "| Archivo | MKW PAL | Motivo | Función |", "|---|---|---|---|"]
@@ -757,6 +837,7 @@ def main(argv=None):
                  ("IOS", ios), ("MEM2 GX", gxm2), ("NANDMove", nmove), ("StaticR", staticr)):
         print("%s: %s" % (k, v))
     print("tuna_rel: %d módulos" % nmods)
+    print("tuna_ss: %s" % "; ".join("%s %s" % x for x in ss_hle))
     print("archivos cambiados: %d; informe: %s" % (changed, os.path.join(final_rt, "PORT.md")))
     print("recomp.yml de %s %s" % (pid, "apunta a la copia" if pointed else "NO encontrado (corre traducir.sh)"))
     return 0
