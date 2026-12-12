@@ -188,7 +188,10 @@ def build_map(symbols, rel_map_path, thunks):
 
 def write_yaml(path, juego, sha, entry, sda, sda2, proj_rel, sondeo=False, runtime_rel=None):
     pid = f"skyward-{juego.lower()}"
-    region = {"P": "P", "E": "E", "J": "J"}.get(juego[3:4], "P")
+    # Siempre P: para el runtime de WiiCompiled "P" es la región de identidad
+    # (las direcciones se usan tal cual). E o J las convertiría con las tablas
+    # de Mario Kart.
+    region = "P"
     if runtime_rel:
         runtime_block = (f"  # fase 2: la copia del runtime llevada a {juego} (tools/runtime/ss_runtime.py)\n"
                          f"  native_registration_root: {runtime_rel}/src\n"

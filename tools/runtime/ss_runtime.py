@@ -444,6 +444,21 @@ def patch_sda(dst_rt, pid):
     return _edit(path, old, new, "include de RuntimeConfig.h")
 
 
+ROWOF_OLD = ': throw "PAL address outside guest_abi/guest_versions.inc";'
+ROWOF_NEW = (': Row{{pal, pal, pal}};  // tuna skyward: fuera de las tablas de MKW = la misma dirección '
+             '(Skyward Sword corre con la región de identidad)')
+
+
+def patch_region_identity(dst_rt):
+    """MKW_GADDR(x) y MKW_KNOWN_* validan x en COMPILACIÓN contra las tablas de
+    regiones de Mario Kart (guest_versions.inc) y fallan con las direcciones de
+    Skyward Sword que caen fuera ("constexpr variable 'row' must be initialized
+    by a constant expression"). Skyward Sword se traduce con la región PAL de
+    identidad (Address<x>() = x), así que fuera de las tablas vale x tal cual."""
+    path = os.path.join(dst_rt, "include", "guest_abi", "guest_region.h")
+    return _edit(path, ROWOF_OLD, ROWOF_NEW, "RowOf de guest_region.h")
+
+
 WINDOW_RX = re.compile(r'(\.name = "MEM1_KAMEK_OVERLAY",\s*\.baseAddress = 0x81800000,\s*\.sizeBytes = )0x200000,')
 
 
@@ -680,6 +695,7 @@ def main(argv=None):
     gmoved = [x for x in log if x[0] == "gaddr"]
     guest = remap_guest_refs(root, moved, index, mkw, xref.get("__funciones_por_bytes__"))
     facts = patch_facts(dst_rt, xref.get("ARENA_LO", {}), a.juego)
+    identity = patch_region_identity(dst_rt)
     entry = patch_entry(dst_rt, a.symbols)
     ios = patch_ios(dst_rt)
     sda = patch_sda(dst_rt, pid)
@@ -701,6 +717,7 @@ def main(argv=None):
           "| `MKW_GADDR` movidos | %d |" % len(gmoved),
           "| `MKW_GADDR` pendientes (con dirección de MKW) | %d |" % len(real),
           "| datos de arranque (kFacts) | %s |" % facts,
+          "| direcciones fuera de las tablas de MKW | %s |" % identity,
           "| punto de entrada | %s |" % entry,
           "| IOS del apploader | %s |" % ios,
           "| r13/r2 | %s |" % sda,
@@ -736,7 +753,7 @@ def main(argv=None):
           % (pid, len(moved), len(off), len(gmoved), len(real)))
     print("llamadas directas: %d llevadas, %d sin dirección" % (
         sum(1 for g in guest if g[1].startswith("MKW_GUEST") and g[3] is not None), len(gp)))
-    for k, v in (("kFacts", facts), ("entrada", entry), ("r13/r2", sda), ("ventana", window),
+    for k, v in (("kFacts", facts), ("región de identidad", identity), ("entrada", entry), ("r13/r2", sda), ("ventana", window),
                  ("IOS", ios), ("MEM2 GX", gxm2), ("NANDMove", nmove), ("StaticR", staticr)):
         print("%s: %s" % (k, v))
     print("tuna_rel: %d módulos" % nmods)

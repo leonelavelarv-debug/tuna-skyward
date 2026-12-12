@@ -581,6 +581,8 @@ class Skyward(unittest.TestCase):
                     'config.regions.push_back(RegionConfig{\n        .name = "MEM1_KAMEK_OVERLAY",\n'
                     '        .baseAddress = 0x81800000,\n        .sizeBytes = 0x200000,\n    });\n',
                 "include/guest_abi/guest_region.h":
+                    '    return ntscU.found && ntscJ.found ? Row{{pal, ntscU.address, ntscJ.address}}\n'
+                    '                                      : throw "PAL address outside guest_abi/guest_versions.inc";\n'
                     '    {"RMCP01", \'P\', 0x524D4350u, 1u, 0x80399180u, "EUR", "RVL-001(EUR)", "LEH", "PAL", "EU"},\n',
                 "include/system_bridge.h": "inline constexpr uint32_t kDefaultEntryAddress = 0x800060A4u;\n",
                 "game/runtime_config_values.cpp": '#include "generated/RuntimeConfig.h"\n',
@@ -635,6 +637,7 @@ class Skyward(unittest.TestCase):
             self.assertIn('"SOUP01", \'P\', 0x534F5550u, 1u, 0x805A0000u',
                           read_text(os.path.join(out, "include/guest_abi/guest_region.h")))
             self.assertIn("0x80004050u", read_text(os.path.join(out, "include/system_bridge.h")))
+            self.assertIn(": Row{{pal, pal, pal}};", read_text(os.path.join(out, "include/guest_abi/guest_region.h")))
             self.assertIn("0xC00000, // tuna skyward", read_text(os.path.join(out, "src/memory.cpp")))
             self.assertIn("generated-skyward-soup01/RuntimeConfig.h",
                           read_text(os.path.join(out, "game/runtime_config_values.cpp")))
