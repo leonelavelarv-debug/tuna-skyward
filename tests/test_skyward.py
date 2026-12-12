@@ -195,6 +195,11 @@ def bl_target(word, at):
 
 
 # ------------------------------------------------------ puerto SOUE01->SOUP01 --
+def read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
 BLR = 0x4E800020
 
 
@@ -416,7 +421,7 @@ class Skyward(unittest.TestCase):
             self.assertEqual(st["rels_identicos"], 1)
             self.assertEqual(st["rels_portados"], 1)
             got = {}
-            for line in open(os.path.join(out, "symbols.txt")):
+            for line in read_text(os.path.join(out, "symbols.txt")).splitlines():
                 m = re.match(r"fn_(\d+) = \.text:0x([0-9A-F]+); // type:function size:0x([0-9A-F]+)(.*)", line)
                 got[int(m[1])] = (int(m[2], 16), int(m[3], 16), m[4])
             wrong = [k for k, (a, _s, _t) in got.items() if a != pal_addrs[k]]
@@ -424,8 +429,8 @@ class Skyward(unittest.TestCase):
             self.assertGreaterEqual(len(got), 298)
             self.assertNotIn("puerto:", got[50][2])
             self.assertEqual(got[150][0], us_addrs[150] + 0x40)  # tras la función nueva (52 -> 64 alineada)
-            self.assertNotIn("dato", open(os.path.join(out, "symbols.txt")).read())
-            b_syms = open(os.path.join(out, "rels", "d_a_bNP", "symbols.txt")).read()
+            self.assertNotIn("dato", read_text(os.path.join(out, "symbols.txt")))
+            b_syms = read_text(os.path.join(out, "rels", "d_a_bNP", "symbols.txt"))
             self.assertIn(f".text:0x{b_pal_offs[1]:08X}", b_syms)
             self.assertTrue(os.path.isfile(os.path.join(out, "rels", "d_a_aNP", "symbols.txt")))
             self.assertIn("Seguras", puerto.report(st, os.path.join(out, "PUERTO.md")))
