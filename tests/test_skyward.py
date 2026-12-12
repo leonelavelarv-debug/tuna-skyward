@@ -670,7 +670,8 @@ class Skyward(unittest.TestCase):
                          "KPADSetControlMplsCallback = .text:0x803F2E60; // type:function size:0x50\n"
                          "KPADStartMplsCalibration = .text:0x803F2FB0; // type:function size:0x4\n"
                          "KPADWorkMplsCalibration = .text:0x803F2FC0; // type:function size:0x4\n"
-                         "KPADStopMplsCalibration = .text:0x803F2FD0; // type:function size:0x4\n")
+                         "KPADStopMplsCalibration = .text:0x803F2FD0; // type:function size:0x4\n"
+                         "fn_80053240 = .text:0x800533E0; // type:function size:0x35C\n")
             mkw = os.path.join(tmp, "mkw.txt")
             with open(mkw, "w") as fh:
                 fh.write("OSCreateThread = .text:0x801A9E84; // type:function size:0x26C\n"
@@ -720,6 +721,7 @@ class Skyward(unittest.TestCase):
             self.assertNotIn("803A7870", ss)                                  # OSExecl dudoso: no se toca
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803DB230, TunaSS_WPADProbe_803db230", ss)
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803F1E10, TunaSS_KPADReadEx_803f1e10", ss)
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(800533E0, TunaSS_CopyRelsArcToNand_800533e0", ss)
             self.assertIn("TUNA_SS_OFF_OVERRIDE(803DB230, WPADProbe_HLE",
                           read_text(os.path.join(out, "src/hle/input/wpad.cpp")))   # la heredada se apaga
             pad = read_text(os.path.join(out, "src/hle/input/pad.cpp"))

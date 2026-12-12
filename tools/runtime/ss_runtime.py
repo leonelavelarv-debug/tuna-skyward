@@ -671,7 +671,66 @@ SS_FUNCS = {
 }
 
 
+# Al arrancar, dDyl copia rels.arc del disco a la NAND (/tmp/rels.arc) en trozos con
+# DVDReadAsyncPrio + NANDWriteAsync y espera a que terminen. Las lecturas "asíncronas"
+# del runtime llaman al callback antes de volver, el juego pisa después el estado con
+# "pendiente" y el hilo de carga se duerme para siempre: pantalla negra. Aquí la copia
+# se hace de una vez en el host.
+RELS_CPP = r"""
+// ---------------------------------------------------------------------------
+// rels.arc a la NAND sin lecturas asíncronas (dDyl, al arrancar).
+// ---------------------------------------------------------------------------
+#include <filesystem>
+#include <fstream>
+#include <system_error>
+
+const std::filesystem::path& GetNandBasePath();
+extern "C" const char* DVDResolveHostPathForTest(const char* dvdPath);
+
+namespace {
+[[maybe_unused]] bool TunaSSCopyDiscToNand(const std::string& disc, const std::string& nand) {
+    const char* resolved = DVDResolveHostPathForTest(disc.c_str());
+    if (resolved == nullptr || *resolved == 0) {
+        std::fprintf(stderr, "[tuna-ss] %s no está en el disco\n", disc.c_str());
+        return false;
+    }
+    const std::filesystem::path src(resolved);
+    std::filesystem::path dst = GetNandBasePath();
+    size_t cursor = 0;
+    while (cursor < nand.size()) {
+        const size_t slash = nand.find('/', cursor);
+        const size_t end = slash == std::string::npos ? nand.size() : slash;
+        if (end > cursor) dst /= nand.substr(cursor, end - cursor);
+        cursor = end + 1;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dst.parent_path(), ec);
+    std::filesystem::remove(std::filesystem::path(dst.string() + ".nandsafe.tmp"), ec);
+    std::ifstream in(src, std::ios::binary);
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if (!in || !out) {
+        std::fprintf(stderr, "[tuna-ss] no puedo copiar %s a la NAND (%s)\n", disc.c_str(), dst.string().c_str());
+        return false;
+    }
+    out << in.rdbuf();
+    const auto size = static_cast<uint64_t>(out.tellp());
+    for (uint64_t k = size; k % 0x20 != 0; ++k) out.put(0);
+    out.close();
+    if (!out) {
+        std::fprintf(stderr, "[tuna-ss] falló la escritura de %s\n", dst.string().c_str());
+        return false;
+    }
+    std::fprintf(stderr, "[tuna-ss] %s -> NAND %s (%llu KB) de una vez\n", disc.c_str(), nand.c_str(),
+                 static_cast<unsigned long long>(size / 1024));
+    return true;
+}
+} // namespace
+"""
+
 SS_FUNCS.update(ss_input.FUNCS)
+SS_FUNCS["fn_80053240"] = ("TunaSS_CopyRelsArcToNand",
+                           "const std::string disc = GuestString(ctx->gpr[3]), nand = GuestString(ctx->gpr[4]);\n"
+                           "    ctx->gpr[3] = TunaSSCopyDiscToNand(disc, nand) ? 1u : 0u;")
 
 
 def ss_addresses(symbols, names):
@@ -734,7 +793,7 @@ def write_ss_hle(dst_rt, symbols, juego, pid, taken):
         rep.append((name, "%08X" % addrs[0]))
     with open(os.path.join(dst_rt, "src", "hle", "os", "tuna_ss_%s.cpp" % pid), "w", encoding="utf-8") as fh:
         head = SS_CPP.split("{funcs}")[0].replace("{{", "{").replace("}}", "}").replace("{juego}", juego)
-        fh.write(head + ss_input.CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
+        fh.write(head + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
     return rep
 
 
@@ -855,7 +914,7 @@ def main(argv=None):
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
               nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),
-          "| tuna_ss (video de MotionPlus, OSExecl, Wii Remote virtual) | %s |" % "; ".join("%s %s" % x for x in ss_hle),
+          "| tuna_ss (video de MotionPlus, OSExecl, Wii Remote virtual, rels.arc a la NAND) | %s |" % "; ".join("%s %s" % x for x in ss_hle),
           "| Wii Remote virtual: instantánea en pad.cpp | %s |" % pad,
           "| heredadas de MKW apagadas por el Wii Remote virtual | %s |" % (
               ", ".join("`%s` (%s)" % (n, f) for f, n in inherited) or "ninguna"), "",

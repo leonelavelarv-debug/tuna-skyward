@@ -22,7 +22,8 @@ lleva sus símbolos a tu disco europeo.
 | 1 | Proyecto del traductor (`main_rels.dol` + MAP + r13/r2 + thunks) y traducción | hecha: 77 020 funciones, 0 instrucciones sin traducir |
 | 2.1 | Inventario de las sustituciones nativas de WiiCompiled (hechas para MKW) y de sus variables (MKW_GADDR) en Skyward Sword | hecho con tu disco: 238 de 278 por nombre, 96 variables por referencias |
 | 2.2 | Copia del runtime llevada a SOUP01 (`preparar_runtime.sh`), compilación x86 (`compilar.sh`) y arranque (`arrancar.sh`) | arranca: el juego dibuja con Tuna GX (0.5.7: aviso del Wii Remote) |
-| 2.3 | Wii Remote virtual: Wii Remote + Nunchuk + Wii MotionPlus desde el mando o el teclado (`tools/runtime/ss_input.py`) | 0.6.0: por probar |
+| 2.3 | Wii Remote virtual: Wii Remote + Nunchuk + Wii MotionPlus desde el mando o el teclado (`tools/runtime/ss_input.py`) | 0.6.1: el juego lo configura y recibe los espadazos |
+| 2.4 | Copia de `rels.arc` a la NAND (dDyl) en el host: las lecturas asíncronas del runtime avisan antes de volver y la copia del juego se quedaba esperando | 0.6.2: por probar |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)
