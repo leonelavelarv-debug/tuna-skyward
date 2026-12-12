@@ -607,6 +607,19 @@ class Skyward(unittest.TestCase):
             self.assertEqual(res["80390010"]["destino"], "80571234")
             self.assertEqual(res["80390010"]["confianza"], "alta")
 
+    def test_consola(self):
+        import subprocess
+        base = os.path.join(os.path.dirname(__file__), "..")
+        for sh in ("scripts/compilar_aarch64.sh", "packaging/portmaster/Skyward Sword.sh"):
+            r = subprocess.run(["bash", "-n", os.path.join(base, sh)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(base, "packaging/portmaster/tunaskyward/port.json"), encoding="utf-8") as fh:
+            port = json.load(fh)
+        self.assertEqual(port["items"], ["Skyward Sword.sh", "tunaskyward"])
+        launcher = read_text(os.path.join(base, "packaging/portmaster/Skyward Sword.sh"))
+        self.assertIn('GAMEDIR="$PORTSDIR/tunaskyward"', launcher)
+        self.assertNotIn("tunakart", launcher)
+
     def test_tuna_gx_alfa(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = os.path.join(tmp, "ws")

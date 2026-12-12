@@ -45,6 +45,27 @@ python3 tools/rel_prelink.py --dol $D/sys/main.dol --rels $D/files/rels.arc \
 python3 skyward.py cook $D -o skyward.pak
 ```
 
+## Consola (RG35XX H, KNULLI)
+
+Compilar para ARM se hace en Docker emulando la consola, igual que Tuna Kart y
+Tuna Galaxy 2 (la misma imagen `tuna-kart-build-arm64`). La primera vez son
+muchas horas; si se corta, al volver a lanzarlo sigue donde iba.
+
+```bash
+bash scripts/compilar_aarch64.sh        # después de preparar_runtime.sh y compilar.sh
+```
+
+Sale `<tuna-kart>/build-skyward-aarch64/tunaskyward`. Para copiarlo a la
+consola (PowerShell, desde `C:\tuna-skyward`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\desplegar_knulli.ps1 -Datos C:\juegos\SOUP01\DATA
+```
+
+El lanzador es `Skyward Sword.sh` (PortMaster), en `packaging/portmaster/`.
+El registro queda en `ports/tunaskyward/launcher.log`. Opciones sin
+recompilar: `env.ejemplo.txt` → `env.txt`.
+
 ## Controles (Wii Remote virtual)
 
 El canal 1 es siempre un Wii Remote con MotionPlus y Nunchuk.

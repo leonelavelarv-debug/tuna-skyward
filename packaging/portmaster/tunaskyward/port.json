@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "name": "tunaskyward.zip",
+  "items": ["Skyward Sword.sh", "tunaskyward"],
+  "items_opt": [],
+  "attr": {
+    "title": "Zelda Skyward Sword (Tuna Skyward)",
+    "porter": ["Señor Cactus"],
+    "desc": "Port nativo de Skyward Sword (PAL, SOUP01): recompilación estática de WiiCompiled con el motor gráfico Tuna (GLES para la Mali-G31) y un Wii Remote con MotionPlus virtual en el mando. Hecho con ayuda de IA; experimental.",
+    "inst": "Extrae tu propio disco de Skyward Sword europeo (sys/ y files/) en ports/tunaskyward/data.",
+    "genres": ["adventure"],
+    "image": null,
+    "rtr": false,
+    "exp": true,
+    "runtime": null,
+    "reqs": [],
+    "arch": ["aarch64"]
+  }
+}

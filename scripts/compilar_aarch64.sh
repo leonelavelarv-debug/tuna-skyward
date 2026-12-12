@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Fase 3: compila Skyward Sword para la RG35XX H (aarch64, KNULLI) dentro de
+# Docker con emulación ARM64, igual que Tuna Kart y Tuna Galaxy 2: Ubuntu 24.04
+# (glibc 2.39; KNULLI trae 2.40), clang 18, código para el Cortex-A53.
+#
+#   bash scripts/compilar_aarch64.sh
+#
+# Antes, en la PC: scripts/preparar_runtime.sh y scripts/compilar.sh (deja la
+# traducción y el manifiesto de compilación; este script no traduce).
+# El juego son ~77 000 funciones en C++: emulando ARM, la primera vez tarda
+# muchas horas (más que Galaxy 2). Déjalo correr; si se corta, al volver a
+# lanzarlo sigue donde iba (la compilación vive en el volumen de Docker
+# tuna-skyward-aarch64).
+#   JOBS=n          compilaciones a la vez (por omisión, los núcleos)
+#   SHARD_JOBS=n    de ellas, cuántas del juego traducido (1 por cada 3 GB de
+#                   memoria de Docker): bájalo si Docker se queda sin memoria
+#   TUNA_LIMPIAR=1  borra el volumen y empieza de cero
+# Sale: <tuna-kart>/build-skyward-aarch64/tunaskyward (+ sus archivos).
+# Después (PowerShell): scripts\desplegar_knulli.ps1
+set -euo pipefail
+JUEGO="${JUEGO:-SOUP01}"
+WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
+WS="$(cd "$WS" && pwd)"
+ROOT="$(cd "$WS/../.." && pwd)"
+PID="skyward-$(echo "$JUEGO" | tr 'A-Z' 'a-z')"
+RT="runtime-$PID"
+GEN="generated-$PID"
+SALIDA=build-skyward-aarch64
+command -v docker >/dev/null || { echo "falta Docker (Docker Desktop con integración WSL, como para Tuna Kart)"; exit 1; }
+[ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
+[ -f "$WS/$GEN/build_shards/shards.cmake" ] || { echo "falta el manifiesto de compilación: corre scripts/compilar.sh en la PC"; exit 1; }
+[ -f "$WS/$GEN/RuntimeConfig.h" ] || { echo "falta $GEN/RuntimeConfig.h: corre scripts/compilar.sh"; exit 1; }
+grep -q "$GEN/RuntimeConfig.h" "$WS/$RT/game/runtime_config_values.cpp" \
+  || { echo "$RT aún incluye el RuntimeConfig.h de MKW: corre scripts/preparar_runtime.sh"; exit 1; }
+# El tuna_gx propio (alfa de RGB8_Z24) si preparar_runtime lo dejó; si no, el de Tuna Kart.
+GXDIR="$WS/$RT/tuna_gx"
+[ -f "$GXDIR/CMakeLists.txt" ] || GXDIR="$WS/tuna_gx"
+echo "== tuna_gx: $GXDIR"
+
+IMG=tuna-kart-build-arm64   # la misma imagen que Tuna Kart y Tuna Galaxy 2
+if ! docker image inspect "$IMG" >/dev/null 2>&1; then
+  docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null
+  docker build --platform linux/arm64 -t "$IMG" - <<'DOCKER'
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang-18 lld-18 llvm-18 cmake ninja-build pkg-config git ca-certificates python3 patch file \
+    libsdl2-dev libgles-dev libegl-dev && rm -rf /var/lib/apt/lists/*
+DOCKER
+fi
+
+VOL=tuna-skyward-aarch64
+if [ "${TUNA_LIMPIAR:-0}" = 1 ]; then docker volume rm -f "$VOL" >/dev/null 2>&1 || true; fi
+docker volume create "$VOL" >/dev/null
+echo "== compilando Skyward Sword para la RG35XX H; emulando ARM la primera vez tarda muchas horas"
+date
+# Tuna Kart se monta en la misma ruta que en WSL: el manifiesto de la
+# traducción trae rutas absolutas.
+docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -w "$WS" \
+  -e WS="$WS" -e ROOT="$ROOT" -e RT="$RT" -e GEN="$GEN" -e GXDIR="$GXDIR" -e SALIDA="$SALIDA" \
+  -e JOBS="${JOBS:-}" -e SHARD_JOBS="${SHARD_JOBS:-}" "$IMG" bash -c '
+  set -eo pipefail
+  J=${JOBS:-$(nproc)}
+  MEM_GB=$(awk "/MemTotal/ {print int(\$2/1048576)}" /proc/meminfo)
+  SJ=${SHARD_JOBS:-$(( MEM_GB / 3 ))}
+  [ "$SJ" -ge 1 ] || SJ=1
+  echo "núcleos $(nproc), memoria ${MEM_GB} GB: $J compilaciones a la vez, $SJ del juego traducido"
+  cmake -G Ninja -S "$WS/$RT" -B /build -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+        -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-18 -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld-18 \
+        -DMKW_TUNA_GX=ON -DMKW_BUILD_PRODUCTS=ON -DMKW_AARCH64_CPU=cortex-a53 \
+        -DTUNA_GX_DIR="$GXDIR" \
+        -DMKW_ENABLE_OPENXR=OFF -DMKW_ENABLE_VOICECHAT=OFF -DMKW_TRANSLATED_COMPILE_JOBS=$SJ \
+        -DMKW_GENERATED_DIR="$WS/$GEN" -DMKW_TRANSLATED_SHARD_MANIFEST="$WS/$GEN/build_shards/shards.cmake" \
+        | tail -5
+  set +e
+  cmake --build /build --target WiiCompiled -j"$J" > /build/build.log 2>&1
+  rc=$?
+  set -e
+  O="$ROOT/$SALIDA"
+  mkdir -p "$O"
+  cp /build/build.log "$O/build.log"
+  if [ $rc -ne 0 ]; then
+    echo "== falló la compilación; primeros errores (todo en $SALIDA/build.log):"
+    grep -m 15 -E "error:|undefined reference|FAILED" /build/build.log || tail -20 /build/build.log
+    exit $rc
+  fi
+  BIN=$(find /build -maxdepth 2 -type f -name WiiCompiled | head -1)
+  D=$(dirname "$BIN")
+  cp "$BIN" "$O/tunaskyward"   # con símbolos: los informes de cierre los usan
+  for f in dsp_coef.bin cacert.pem; do [ -f "$D/$f" ] && cp "$D/$f" "$O/"; done
+  [ -d "$D/wii_bootstrap" ] && rm -rf "$O/wii_bootstrap" && cp -r "$D/wii_bootstrap" "$O/"
+  file "$O/tunaskyward" 2>/dev/null || true
+  echo "listo: $SALIDA/tunaskyward ($(du -h "$O/tunaskyward" | cut -f1))"
+'
+date
+echo "para copiarlo a la consola (PowerShell, desde C:\\tuna-skyward): powershell -ExecutionPolicy Bypass -File scripts\\desplegar_knulli.ps1"

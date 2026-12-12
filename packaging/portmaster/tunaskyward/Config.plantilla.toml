@@ -1,0 +1,12 @@
+# Tuna Skyward: Config.toml de WiiCompiled para la consola. El lanzador lo copia a
+# UserData/Config.toml la primera vez (cámbialo ahí; borrarlo lo regenera).
+
+[paths]
+dvd_root = "@DATA@"
+
+[video]
+# La pantalla es 4:3 (640x480).
+widescreen = false
+vsync = true
+# EFB × N (TUNA_SCALE en env.txt gana a esto). 1 = resolución nativa.
+resolution_multiplier = 1.0
