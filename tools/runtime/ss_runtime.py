@@ -324,6 +324,20 @@ GX_ALPHA_EDITS = (
      "                it.srcRGB = one(it.srcRGB);\n"
      "                it.dstRGB = one(it.dstRGB);\n"
      "            }\n", "mezcla con el alfa de destino"),
+    # Diagnóstico (F12): el formato del EFB en cada lote y en cada copia, y una línea
+    # al arrancar que confirma que esta copia de tuna_gx es la que se compiló.
+    ("            it.dstAlpha = (bp[0x42] >> 8) & 1;\n",
+     "            it.copyPixFmt = bp[0x43];  // tuna-skyward: formato del EFB del lote (para el registro)\n"
+     "            it.dstAlpha = (bp[0x42] >> 8) & 1;\n", "formato del lote"),
+    ("cmode %06x zmode %06x\", cp[1] & 0x3FF,", "cmode %06x zmode %06x pf %u\", cp[1] & 0x3FF,", "registro de copias"),
+    ("it.copyCmode, it.copyZmode);", "it.copyCmode, it.copyZmode, it.copyPixFmt & 7);", "registro de copias (valor)"),
+    ("\"%.0fx%.0f tex0 %08x tex1 %08x screen texgens %x\",",
+     "\"%.0fx%.0f tex0 %08x tex1 %08x screen texgens %x pf %u\",", "registro de lotes"),
+    ("p.uids[it.uid].screenTexGens);", "p.uids[it.uid].screenTexGens, it.copyPixFmt & 7);", "registro de lotes (valor)"),
+    ("    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n",
+     "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n"
+     "    port_log(\"tuna-skyward: EFB sin alfa (RGB8_Z24) = alfa 1 en copias y mezcla (uniform %d)\", (int)sTunaSSAlphaOneLoc);\n",
+     "línea de arranque"),
 )
 GX_CMAKE_RX = re.compile(r'set\(TUNA_GX_DIR "\$\{CMAKE_CURRENT_LIST_DIR\}/\.\./\.\./tuna_gx" CACHE PATH\s*\n\s*"[^"\n]*"\)')
 GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH\n'
@@ -338,15 +352,18 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     if not os.path.isfile(gl) or not os.path.isfile(cmake):
         return "sin cambiar (no hay tuna_gx o cmake/TunaGx.cmake)"
     text, ctext = _rd(gl), _rd(cmake)
-    missing = [what for old, _new, what in GX_ALPHA_EDITS if text.count(old) != 1]
+    missing, work = [], text
+    for old, new, what in GX_ALPHA_EDITS:      # en orden: algunas anclas salen de cambios anteriores
+        if work.count(old) != 1:
+            missing.append(what)
+        else:
+            work = work.replace(old, new)
     if missing or not GX_CMAKE_RX.search(ctext):
         print("AVISO: tuna_gx cambió (%s); el alfa de RGB8_Z24 no se corrigió" % (", ".join(missing) or "TunaGx.cmake"))
         return "**no aplicado**: tuna_gx con otra forma (%s)" % (", ".join(missing) or "TunaGx.cmake")
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
-    for old, new, _what in GX_ALPHA_EDITS:
-        text = text.replace(old, new)
-    _wr(os.path.join(dst, "src", "gl_renderer.cpp"), text)
+    _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
     _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
     return "copia propia en tuna_gx/: copias y mezcla leen alfa 1 sin RGBA6_Z24"
 

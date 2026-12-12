@@ -613,7 +613,9 @@ class Skyward(unittest.TestCase):
             rt = os.path.join(ws, "runtime-skyward-soup01")
             os.makedirs(os.path.join(ws, "tuna_gx", "src"))
             os.makedirs(os.path.join(rt, "cmake"))
-            gl = "".join(old for old, _n, _w in ss_runtime.GX_ALPHA_EDITS)
+            edits = ss_runtime.GX_ALPHA_EDITS
+            gl = "".join(old for i, (old, _n, _w) in enumerate(edits)
+                         if not any(old in n for _o, n, _w2 in edits[:i]))   # las que salen de otro cambio, no
             with open(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp"), "w") as fh:
                 fh.write(gl)
             with open(os.path.join(ws, "tuna_gx", "CMakeLists.txt"), "w") as fh:
@@ -626,6 +628,8 @@ class Skyward(unittest.TestCase):
             new = read_text(os.path.join(rt, "tuna_gx", "src", "gl_renderer.cpp"))
             self.assertIn("if (u_alpha_one != 0) c.a = 1.0;", new)
             self.assertIn("(it.copyPixFmt & 7) != 1", new)
+            self.assertIn("tuna-skyward: EFB sin alfa (RGB8_Z24)", new)
+            self.assertIn("pf %u", new)
             self.assertEqual(read_text(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp")), gl)  # el de Tuna Kart no se toca
             self.assertIn('"${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH', read_text(os.path.join(rt, "cmake", "TunaGx.cmake")))
             # con otra forma no se aplica nada
