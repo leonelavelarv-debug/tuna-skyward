@@ -296,7 +296,7 @@ def write_splits(src, dst, funcs_by_sec, ported, keep_data=False):
                 if ns is None or ne is None:
                     continue
                 fo.write(f"{m[1]}{m[2]}{m[3]}start:0x{ns:08X} end:0x{ne + 4:08X}{m[6]}\n")
-            elif re.match(r'^\s+\.\w+\s+start:', line):
+            elif re.match(r'^\s+(\.\w+|extab\w*)\s+start:', line):
                 # datos: no se portan (el traductor y el HLE usan funciones). En los
                 # RELs se dejan como en EE. UU. (offsets dentro de su sección): solo
                 # sirven para que ss_inventario mida el tamaño aproximado
@@ -360,6 +360,7 @@ def port(dol_bytes, rels, cfg, out_dir):
         ported[n][0] if ported[n][0] is not None else 1 << 40)))
     write_splits(os.path.join(cfg, "splits.txt"), os.path.join(out_dir, "splits.txt"), funcs, ported)
     stats["dol_sin_mapear"] = [lines[n][1] for n in order if ported[n][0] is None][:50]
+
 
     hashes = rel_hashes(cfg)
     for r in rels:

@@ -22,6 +22,8 @@ import ss_inventario  # noqa: E402
 import ss_puerto_simbolos as puerto  # noqa: E402
 import ss_informe_traduccion as informe  # noqa: E402
 import ss_proyecto  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tools", "runtime"))
+import xref_gaddr  # noqa: E402
 
 rnd = random.Random(7)
 
@@ -513,6 +515,51 @@ class Skyward(unittest.TestCase):
             self.assertIn("en **2** funciones", md)
             self.assertIn("plan nativo de Tuna (no se traducen): **1**", md)
             self.assertIn("`daPlayer_ctor`", md)
+
+    def test_xref_gaddr(self):
+        """Una variable sin nombre de MKW (MKW_GADDR) se encuentra en Skyward Sword
+        por la instrucción que la forma en la función del mismo nombre."""
+        def ins(op, rt, ra, imm):
+            return struct.pack(">I", op << 26 | rt << 21 | ra << 16 | (imm & 0xFFFF))
+
+        def dol_at(base, entry_code, func_addr, func_code):
+            code = bytearray(entry_code)
+            code += bytes(func_addr - base - len(code)) + func_code
+            d = bytearray(dol_with_text(bytes(code), base))
+            struct.pack_into(">I", d, 0xE0, base)
+            return bytes(d)
+
+        def entry(base):   # __start: bl __init_registers (+0x10); __init_registers: r2/r13
+            return (struct.pack(">I", 0x48000000 | 0x10 | 1) + bytes(12) + ins(15, 2, 0, 0x8040) +
+                    ins(24, 2, 2, 0x1000) + ins(15, 13, 0, 0x8040) + ins(24, 13, 13, 0x2000) + struct.pack(">I", BLR))
+        get = lambda hi, lo: ins(15, 3, 0, hi) + ins(32, 3, 3, lo) + struct.pack(">I", BLR)  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp:
+            mkw = os.path.join(tmp, "mkw.dol")
+            ss = os.path.join(tmp, "ss.dol")
+            with open(mkw, "wb") as fh:
+                fh.write(dol_at(0x80006000, entry(0x80006000), 0x80006100, get(0x8039, 0x0010)))
+            with open(ss, "wb") as fh:
+                fh.write(dol_at(0x80006000, entry(0x80006000), 0x80006200, get(0x8057, 0x1234)))
+            ms, ss_sym = os.path.join(tmp, "mkw.txt"), os.path.join(tmp, "ss.txt")
+            with open(ms, "w") as fh:
+                fh.write("OSGetFoo = .text:0x80006100; // type:function size:0xC\n"
+                         "lbl_80390010 = .bss:0x80390010; // type:object size:0x4\n")
+            with open(ss_sym, "w") as fh:
+                fh.write("OSGetFoo = .text:0x80006200; // type:function size:0xC\n")
+            ws = os.path.join(tmp, "ws")
+            os.makedirs(os.path.join(ws, "runtime", "src", "hle", "os"))
+            os.makedirs(os.path.join(ws, "runtime", "include", "guest_abi"))
+            with open(os.path.join(ws, "runtime", "src", "hle", "os", "os_foo.cpp"), "w") as fh:
+                fh.write("uint32_t g = MKW_GADDR(80390010);\n")
+            for fn in ("guest_versions.inc", "guest_region.h"):
+                with open(os.path.join(ws, "runtime", "include", "guest_abi", fn), "w") as fh:
+                    fh.write("// vacío\n")
+            out = os.path.join(tmp, "x.json")
+            xref_gaddr.main(["--workspace", ws, "--mkw-dol", mkw, "--mkw-symbols", ms, "--mkw-region", "P",
+                             "--dol", ss, "--symbols", ss_sym, "--json", out])
+            res = json.loads(read_text(out))
+            self.assertEqual(res["80390010"]["destino"], "80571234")
+            self.assertEqual(res["80390010"]["confianza"], "alta")
 
 
 if __name__ == "__main__":

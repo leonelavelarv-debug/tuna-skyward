@@ -185,7 +185,7 @@ caso.
 |---|---|---|
 | **0 (hecha)** | inventario y plan; cocinado SOU (U8, LZ10/11, TEX0/PLT0); `rel_prelink.py`; símbolos al disco europeo (`ss_puerto_simbolos.py`) | `tests/test_skyward.py` (9 pruebas), sin datos de Nintendo |
 | 1 | proyecto del traductor (`ss_proyecto.py`: `main_rels.dol`, MAP del DOL portado + RELs, r13/r2 de `__init_registers`, thunks de CodeWarrior) y `scripts/traducir.sh` en modo sondeo | `config/<juego>/traduccion.md`: toda instrucción no soportada cae en una función del plan nativo |
-| 2 | runtime: `tuna_rel`, `tuna_file` (`.pak` + LZ nativo), OS/VI/audio de Tuna Kart llevados a SOUE01 por símbolo (`hle_remap.py`) | llega al título en x86 (WSL) |
+| 2 | runtime: primero el inventario (`scripts/hle_inventario.sh`: cada sustitución nativa de WiiCompiled por nombre, y sus variables MKW_GADDR por referencias del código contra tu Mario Kart Wii); luego la copia del runtime con todo movido a SOUP01, la ventana de RELs mapeada y `tuna_rel` | llega al título en x86 (WSL) |
 | 3 | GX N2 + stubs de textura en `tuna_gx` | banco: mismo cuadro, píxel a píxel, con N2 encendido y apagado |
 | 4 | N1: formas y shaders precocinados | `dl_misses = 0` en Celestia después de la carga |
 | 5 | mandos (MotionPlus) y audio | tutorial de la espada completo |

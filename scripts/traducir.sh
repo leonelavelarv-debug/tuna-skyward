@@ -57,6 +57,10 @@ else
 fi
 translator generate-data-init --project "$PROJECT" 2>&1 | tee -a "$GEN/traduccion.log"
 
-python3 "$ROOT/tools/ss_informe_traduccion.py" "$GEN/functions" --map "$WS/projects/$PID/MAP.txt" \
-  --hle "$CFG/ss_hle_$JUEGO.json" --log "$GEN/traduccion.log" -o "$CFG/traduccion.md"
-echo "== informe completo: config/$JUEGO/traduccion.md"
+if [ -n "$SONDEO" ]; then
+  python3 "$ROOT/tools/ss_informe_traduccion.py" "$GEN/functions" --map "$WS/projects/$PID/MAP.txt" \
+    --hle "$CFG/ss_hle_$JUEGO.json" --log "$GEN/traduccion.log" -o "$CFG/traduccion.md"
+  echo "== informe completo: config/$JUEGO/traduccion.md"
+else
+  echo "== estricto: traducido sin instrucciones no soportadas (si hubiera alguna, el traductor habría fallado)"
+fi
