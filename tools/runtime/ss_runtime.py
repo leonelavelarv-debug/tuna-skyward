@@ -728,6 +728,13 @@ namespace {
 """
 
 SS_FUNCS.update(ss_input.FUNCS)
+# Al final de cada cuadro d3d::fn_80017500 pregunta la profundidad de varios puntos de
+# la pantalla con GXPeekZ, que lee el EFB por memoria (0xC8400000 | y << 12 | x << 2).
+# El runtime no tiene esa ventana: cada lectura reserva 64 KB de ceros y vuelca el
+# estado de la CPU en el registro (y una Z de 0 dice "todo tapado"). Aquí responde
+# "nada delante" (0xFFFFFF, el fondo), lo mismo que el peekZ de Tuna GX.
+SS_FUNCS["GXPeekZ"] = ("TunaSS_GXPeekZ",
+                       "if (ctx->gpr[5] >= 0x80000000u) Memory::Write32(ctx->gpr[5], 0x00FFFFFFu);")
 SS_FUNCS["fn_80053240"] = ("TunaSS_CopyRelsArcToNand",
                            "const std::string disc = GuestString(ctx->gpr[3]), nand = GuestString(ctx->gpr[4]);\n"
                            "    ctx->gpr[3] = TunaSSCopyDiscToNand(disc, nand) ? 1u : 0u;")
@@ -914,7 +921,7 @@ def main(argv=None):
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
               nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),
-          "| tuna_ss (video de MotionPlus, OSExecl, Wii Remote virtual, rels.arc a la NAND) | %s |" % "; ".join("%s %s" % x for x in ss_hle),
+          "| tuna_ss (video de MotionPlus, OSExecl, Wii Remote virtual, rels.arc a la NAND, GXPeekZ) | %s |" % "; ".join("%s %s" % x for x in ss_hle),
           "| Wii Remote virtual: instantánea en pad.cpp | %s |" % pad,
           "| heredadas de MKW apagadas por el Wii Remote virtual | %s |" % (
               ", ".join("`%s` (%s)" % (n, f) for f, n in inherited) or "ninguna"), "",
