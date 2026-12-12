@@ -21,7 +21,8 @@ lleva sus símbolos a tu disco europeo.
 | 0 | Inventario nativo/traducido, cocinado (U8, LZ10/11, TEX0/PLT0), RELs pre-enlazados en una ventana fija, símbolos al disco europeo | hecha, con pruebas sintéticas |
 | 1 | Proyecto del traductor (`main_rels.dol` + MAP + r13/r2 + thunks) y traducción | hecha: 77 020 funciones, 0 instrucciones sin traducir |
 | 2.1 | Inventario de las sustituciones nativas de WiiCompiled (hechas para MKW) y de sus variables (MKW_GADDR) en Skyward Sword | hecho con tu disco: 238 de 278 por nombre, 96 variables por referencias |
-| 2.2 | Copia del runtime llevada a SOUP01 (`preparar_runtime.sh`), compilación x86 (`compilar.sh`) y arranque (`arrancar.sh`) | compila y arranca el OS del juego (kernel, SC, IPC, NAND, FST del disco); se queda quieto después |
+| 2.2 | Copia del runtime llevada a SOUP01 (`preparar_runtime.sh`), compilación x86 (`compilar.sh`) y arranque (`arrancar.sh`) | arranca: el juego dibuja con Tuna GX (0.5.7: aviso del Wii Remote) |
+| 2.3 | Wii Remote virtual: Wii Remote + Nunchuk + Wii MotionPlus desde el mando o el teclado (`tools/runtime/ss_input.py`) | 0.6.0: por probar |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)
@@ -40,6 +41,37 @@ python3 tools/rel_prelink.py --dol $D/sys/main.dol --rels $D/files/rels.arc \
     --ss-config config/SOUP01 -o $D/tuna
 python3 skyward.py cook $D -o skyward.pak
 ```
+
+## Controles (Wii Remote virtual)
+
+El canal 1 es siempre un Wii Remote con MotionPlus y Nunchuk.
+
+| Wii | Mando (RG35XX H / Xbox) | Teclado |
+|---|---|---|
+| A | A | X |
+| B | B | Z |
+| C (Nunchuk) | X | C |
+| Z (Nunchuk, fijar) | L1 | A |
+| 1 | Y | S |
+| 2 | L2 | V |
+| + / − | Start / Select | Enter / Q |
+| HOME | Guide | H |
+| Cruceta | cruceta | I J K L |
+| Stick del Nunchuk | stick izquierdo | flechas |
+| Agitar el Nunchuk (escudo) | R1 | D o Shift |
+| Espadazo | stick derecho: dirección del corte, al soltar se golpea | teclado numérico 8 4 2 6 |
+| Estocada | R3 | E, numérico 5 o 0 |
+| Giratorio | L3 | W |
+| Apuntar (puntero, MotionPlus) | mantener R2 + stick derecho | F + numérico |
+
+Alternativa: `TUNA_SS_ESPADA=botones` (el stick derecho siempre apunta; con R2
+apretado, la cruceta corta en esa dirección y A da la estocada):
+
+```bash
+TUNA_SS_ESPADA=botones bash scripts/arrancar.sh
+```
+
+Si un corte sale al revés: `TUNA_SS_INVERTIR_X=1` o `TUNA_SS_INVERTIR_Y=1`.
 
 ## Estructura
 

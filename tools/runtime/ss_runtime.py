@@ -27,7 +27,9 @@ Kart no se toca) y en ella:
   bss y escribe en el encabezado las direcciones fijas (secciones, prolog,
   epilog). El prolog que llama el juego es el traducido.
 * tuna_ss: sustituciones propias de Skyward Sword (el video de Wii
-  MotionPlus del arranque y OSExecl, que aquí no pueden correr).
+  MotionPlus del arranque y OSExecl, que aquí no pueden correr) y el Wii
+  Remote virtual con MotionPlus y Nunchuk (ss_input.py); las de WPAD/KPAD
+  heredadas de Mario Kart en esas direcciones se apagan.
 * PORT.md con todo lo hecho y lo que queda con direcciones de Mario Kart.
 Y cambia projects/skyward-<juego>/recomp.yml para que el traductor use esa copia.
 
@@ -43,6 +45,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hle_remap  # noqa: E402
+import ss_input  # noqa: E402
 
 
 def _rd(path):
@@ -668,6 +671,49 @@ SS_FUNCS = {
 }
 
 
+SS_FUNCS.update(ss_input.FUNCS)
+
+
+def ss_addresses(symbols, names):
+    """{nombre: dirección} de los nombres con una única dirección confirmada."""
+    found = {}
+    for addr, name, _size, typ in hle_remap.read_symbols(symbols):
+        if typ == "function" and name in names:
+            found.setdefault(name, []).append(addr)
+    return {n: a[0] for n, a in found.items() if len(a) == 1}
+
+
+def turn_off(root, addrs):
+    """Apaga las sustituciones heredadas en esas direcciones. -> [(archivo, nombre)]"""
+    out = []
+    for dp, _, fns in os.walk(root):
+        for fn in fns:
+            if not fn.endswith((".cpp", ".cc", ".h", ".inc")):
+                continue
+            path = os.path.join(dp, fn)
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            if "#define PPC_NATIVE_OVERRIDE" in text:
+                continue
+            hit = []
+
+            def sub(m):
+                if int(m.group("addr"), 16) not in addrs:
+                    return m.group(0)
+                hit.append(m.group("name"))
+                return "%s%s%s%s%s" % (OFF[m.group("macro")], m.group("sp"), m.group("ox") or "",
+                                       m.group("addr"), m.group("rest"))
+
+            new = RX.sub(sub, text)
+            if hit:
+                if "#define TUNA_SS_OFF_OVERRIDE" not in new:
+                    new = OFF_DEFS + new
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(new)
+                out += [(os.path.relpath(path, root).replace("\\", "/"), n) for n in hit]
+    return out
+
+
 def write_ss_hle(dst_rt, symbols, juego, pid, taken):
     """tuna_ss_<pid>.cpp: sustituciones propias del juego. Devuelve [(nombre, dir o motivo)]."""
     found = {}
@@ -687,7 +733,8 @@ def write_ss_hle(dst_rt, symbols, juego, pid, taken):
         regs.append("PPC_NATIVE_OVERRIDE_VOID(%08X, %s_%08x, (CpuContext* ctx), (ctx));" % (addrs[0], native, addrs[0]))
         rep.append((name, "%08X" % addrs[0]))
     with open(os.path.join(dst_rt, "src", "hle", "os", "tuna_ss_%s.cpp" % pid), "w", encoding="utf-8") as fh:
-        fh.write(SS_CPP.format(juego=juego, funcs="\n\n".join(funcs) + "\n\n" + "\n".join(regs)))
+        head = SS_CPP.split("{funcs}")[0].replace("{{", "{").replace("}}", "}").replace("{juego}", juego)
+        fh.write(head + ss_input.CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
     return rep
 
 
@@ -777,6 +824,8 @@ def main(argv=None):
     window = patch_window(dst_rt, int(slots["ventana"][0], 16), int(slots["ventana"][1], 16))
     gxm2 = patch_gx_mem2(dst_rt)
     nmove = patch_nand_move(dst_rt)
+    pad = ss_input.patch_pad(dst_rt)
+    inherited = turn_off(root, set(ss_addresses(a.symbols, set(ss_input.REPLACES)).values()))
     taken = taken_addresses(root)
     rel_syms, nmods = write_tuna_rel(dst_rt, slots, a.symbols, a.juego, pid)
     clash = {n: taken[v] for n, v in rel_syms.items() if v in taken}
@@ -806,7 +855,10 @@ def main(argv=None):
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
               nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),
-          "| tuna_ss (video de MotionPlus, OSExecl) | %s |" % "; ".join("%s %s" % x for x in ss_hle), "",
+          "| tuna_ss (video de MotionPlus, OSExecl, Wii Remote virtual) | %s |" % "; ".join("%s %s" % x for x in ss_hle),
+          "| Wii Remote virtual: instantánea en pad.cpp | %s |" % pad,
+          "| heredadas de MKW apagadas por el Wii Remote virtual | %s |" % (
+              ", ".join("`%s` (%s)" % (n, f) for f, n in inherited) or "ninguna"), "",
           "## Movidas", "", "| Archivo | MKW PAL | Skyward Sword | Función |", "|---|---|---|---|"]
     md += ["| `%s` | %08X | %08X | `%s` |" % (f, p, n, nm) for _, f, p, n, nm in moved]
     md += ["", "## Apagadas", "", "| Archivo | MKW PAL | Motivo | Función |", "|---|---|---|---|"]
@@ -838,6 +890,7 @@ def main(argv=None):
         print("%s: %s" % (k, v))
     print("tuna_rel: %d módulos" % nmods)
     print("tuna_ss: %s" % "; ".join("%s %s" % x for x in ss_hle))
+    print("Wii Remote virtual: pad.cpp %s; heredadas apagadas: %s" % (pad, ", ".join(n for _, n in inherited) or "ninguna"))
     print("archivos cambiados: %d; informe: %s" % (changed, os.path.join(final_rt, "PORT.md")))
     print("recomp.yml de %s %s" % (pid, "apunta a la copia" if pointed else "NO encontrado (corre traducir.sh)"))
     return 0

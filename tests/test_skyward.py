@@ -631,6 +631,15 @@ class Skyward(unittest.TestCase):
                     '    {"RMCP01", \'P\', 0x524D4350u, 1u, 0x80399180u, "EUR", "RVL-001(EUR)", "LEH", "PAL", "EU"},\n',
                 "include/system_bridge.h": "inline constexpr uint32_t kDefaultEntryAddress = 0x800060A4u;\n",
                 "game/runtime_config_values.cpp": '#include "generated/RuntimeConfig.h"\n',
+                "src/hle/input/wpad.cpp":
+                    "extern \"C\" int32_t WPADProbe_HLE(uint32_t chan, uint32_t typePtr) { return -1; }\n"
+                    "PPC_NATIVE_OVERRIDE(801C0990, WPADProbe_HLE, int32_t, (uint32_t chan, uint32_t typePtr), "
+                    "(chan, typePtr));\n",
+                "src/hle/input/pad.cpp":
+                    '#include "tuna_input.h"\nstd::mutex g_padMutex;\n'
+                    "// ------------------------------------------------- hilo principal (SDL2) --\n"
+                    "void Poll() {\n    for (int port = 0; port < 4; ++port) {\n"
+                    "        g_snapshot[port] = s;\n    }\n}\n",
             }
             for rel, text in files.items():
                 os.makedirs(os.path.dirname(os.path.join(rt, rel)), exist_ok=True)
@@ -651,10 +660,21 @@ class Skyward(unittest.TestCase):
                          "tryLaunchMovie__4MplsFv = .text:0x80006D60; // type:function size:0x60\n"
                          "forceLaunchMovie__4MplsFv = .text:0x80006DC0; // type:function size:0x48\n"
                          "SCGetMplsMoviePlay = .text:0x803D6E90; // type:function size:0x3C\n"
-                         "OSExecl = .text:0x803A7870; // type:function size:0x158 puerto:dudosa\n")
+                         "OSExecl = .text:0x803A7870; // type:function size:0x158 puerto:dudosa\n"
+                         "WPADProbe = .text:0x803DB230; // type:function size:0x8C\n"
+                         "KPADRead = .text:0x803F1E00; // type:function size:0xC\n"
+                         "KPADReadEx = .text:0x803F1E10; // type:function size:0x8\n"
+                         "KPADEnableMpls = .text:0x803F2E20; // type:function size:0x28\n"
+                         "KPADDisableMpls = .text:0x803F2DF0; // type:function size:0x2C\n"
+                         "KPADGetMplsStatus = .text:0x803F2E50; // type:function size:0x4\n"
+                         "KPADSetControlMplsCallback = .text:0x803F2E60; // type:function size:0x50\n"
+                         "KPADStartMplsCalibration = .text:0x803F2FB0; // type:function size:0x4\n"
+                         "KPADWorkMplsCalibration = .text:0x803F2FC0; // type:function size:0x4\n"
+                         "KPADStopMplsCalibration = .text:0x803F2FD0; // type:function size:0x4\n")
             mkw = os.path.join(tmp, "mkw.txt")
             with open(mkw, "w") as fh:
                 fh.write("OSCreateThread = .text:0x801A9E84; // type:function size:0x26C\n"
+                         "WPADProbe = .text:0x801C0990; // type:function size:0x8C\n"
                          "RareMkwThing = .text:0x801B0000; // type:function size:0x10\n"
                          "lbl_80390010 = .bss:0x80390010; // type:object size:0x4\n")
             xref = os.path.join(tmp, "xref.json")
@@ -698,6 +718,14 @@ class Skyward(unittest.TestCase):
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80006D60, TunaSS_MplsTryLaunchMovie_80006d60", ss)
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803D6E90, TunaSS_SCGetMplsMoviePlay_803d6e90", ss)
             self.assertNotIn("803A7870", ss)                                  # OSExecl dudoso: no se toca
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803DB230, TunaSS_WPADProbe_803db230", ss)
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803F1E10, TunaSS_KPADReadEx_803f1e10", ss)
+            self.assertIn("TUNA_SS_OFF_OVERRIDE(803DB230, WPADProbe_HLE",
+                          read_text(os.path.join(out, "src/hle/input/wpad.cpp")))   # la heredada se apaga
+            pad = read_text(os.path.join(out, "src/hle/input/pad.cpp"))
+            self.assertIn("TunaSS_CaptureRawLocked(pad && SDL_GameControllerGetAttached(pad)", pad)
+            self.assertIn('extern "C" void TunaSS_ReadRaw(TunaSSRaw* out)', pad)
+            self.assertTrue(os.path.isfile(os.path.join(out, "include/tuna_ss_input.h")))
             self.assertIn("OSExecl sin dirección confirmada", read_text(os.path.join(out, "PORT.md")))
             # el original no se toca
             self.assertIn("801A9E84", read_text(os.path.join(rt, "src/hle/os/os_thread.cpp")))
@@ -714,15 +742,20 @@ class Skyward(unittest.TestCase):
                 with open(os.path.join(stub, "memory.h"), "w") as fh:
                     fh.write("#pragma once\n#include <cstdint>\n#include <cstddef>\nstruct Memory {\n"
                              " static uint32_t Read32(uint32_t); static void Write32(uint32_t, uint32_t);\n"
+                             " static void Write8(uint32_t, uint8_t);\n"
                              " static uint8_t* GetPointer(uint32_t, size_t); };\n")
                 with open(os.path.join(stub, "ppc_runtime.h"), "w") as fh:
-                    fh.write("#pragma once\n#include <cstdint>\nstruct CpuContext { uint32_t gpr[32]; };\n")
+                    fh.write("#pragma once\n#include <cstdint>\nunion PPC_FPR { double d; };\n"
+                             "struct CpuContext { uint32_t gpr[32]; PPC_FPR fpr[32]; };\n"
+                             "void InvokeIndirectCpu(uint32_t, CpuContext*);\n"
+                             "struct TranslatedFunctionRegistry { static const void* FindByAddressPtr(uint32_t); };\n")
                 src = os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.cpp")
                 r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub, src],
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 ss = os.path.join(out, "src/hle/os/tuna_ss_skyward-soup01.cpp")
-                r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub, ss],
+                r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub,
+                                    "-I", os.path.join(out, "include"), ss],
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 inc = read_text(os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.inc"))
