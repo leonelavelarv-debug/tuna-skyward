@@ -292,6 +292,65 @@ def patch_gx_mem2(dst_rt):
     return "Tuna GX ve los 128 MiB de MEM2"
 
 
+# Tuna GX trata el alfa del EFB como si siempre existiera. En la Wii, con el formato
+# GX_PF_RGB8_Z24 el EFB no tiene alfa: las copias y la mezcla con el alfa de destino
+# lo leen como 1. El DOF de Skyward Sword (EGG::DrawPathDOF) dibuja y copia en RGB8:
+# en Tuna esas copias salían con alfa 0, la escena nítida se mezclaba con alfa 0 al
+# final y en pantalla quedaba negro con un recuadro claro (el rincón de trabajo del
+# EFB en 336,224). El arreglo va en una copia propia de tuna_gx dentro del runtime
+# del juego: el tuna_gx de Tuna Kart no se toca.
+GX_ALPHA_EDITS = (
+    ("static const char* kCopyFs = R\"(#version 320 es\n",
+     "static GLint sTunaSSAlphaOneLoc = -1;  // tuna-skyward: EFB sin alfa\n"
+     "static const char* kCopyFs = R\"(#version 320 es\n", "declaración"),
+    ("uniform int u_mode;\nin vec2 v_uv;",
+     "uniform int u_mode;\nuniform int u_alpha_one;  // tuna-skyward: EFB en RGB8_Z24, el alfa se lee como 1\n"
+     "in vec2 v_uv;", "uniform del shader de copias"),
+    ("    vec4 c = texture(s_color, v_uv);\n",
+     "    vec4 c = texture(s_color, v_uv);\n    if (u_alpha_one != 0) c.a = 1.0;\n", "alfa de las copias"),
+    ("    copyModeLoc = glGetUniformLocation(copyProgram, \"u_mode\");\n",
+     "    copyModeLoc = glGetUniformLocation(copyProgram, \"u_mode\");\n"
+     "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n", "ubicación del uniform"),
+    ("        glUniform1i(copyModeLoc, mode);\n",
+     "        glUniform1i(copyModeLoc, mode);\n"
+     "        glUniform1i(sTunaSSAlphaOneLoc, (!zcopy && (it.copyPixFmt & 7) != 1) ? 1 : 0);  // tuna-skyward\n",
+     "formato del EFB al copiar"),
+    ("                it.dstRGB = dstF[(cm >> 5) & 7];\n                it.eq = GL_FUNC_ADD;\n            }\n",
+     "                it.dstRGB = dstF[(cm >> 5) & 7];\n                it.eq = GL_FUNC_ADD;\n            }\n"
+     "            if ((bp[0x43] & 7) != 1) {  // tuna-skyward: sin alfa en el EFB, el alfa de destino vale 1\n"
+     "                auto one = [](GLenum f) {\n"
+     "                    return f == GL_DST_ALPHA ? (GLenum)GL_ONE : f == GL_ONE_MINUS_DST_ALPHA ? (GLenum)GL_ZERO : f;\n"
+     "                };\n"
+     "                it.srcRGB = one(it.srcRGB);\n"
+     "                it.dstRGB = one(it.dstRGB);\n"
+     "            }\n", "mezcla con el alfa de destino"),
+)
+GX_CMAKE_RX = re.compile(r'set\(TUNA_GX_DIR "\$\{CMAKE_CURRENT_LIST_DIR\}/\.\./\.\./tuna_gx" CACHE PATH\s*\n\s*"[^"\n]*"\)')
+GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH\n'
+                '    "tuna-skyward: copia propia de tuna_gx dentro del runtime del juego" FORCE)')
+
+
+def patch_tuna_gx_alpha(dst_rt, ws):
+    """Copia tuna_gx dentro del runtime del juego con el alfa de RGB8_Z24 y lo enlaza."""
+    src = os.path.join(ws, "tuna_gx")
+    cmake = os.path.join(dst_rt, "cmake", "TunaGx.cmake")
+    gl = os.path.join(src, "src", "gl_renderer.cpp")
+    if not os.path.isfile(gl) or not os.path.isfile(cmake):
+        return "sin cambiar (no hay tuna_gx o cmake/TunaGx.cmake)"
+    text, ctext = _rd(gl), _rd(cmake)
+    missing = [what for old, _new, what in GX_ALPHA_EDITS if text.count(old) != 1]
+    if missing or not GX_CMAKE_RX.search(ctext):
+        print("AVISO: tuna_gx cambió (%s); el alfa de RGB8_Z24 no se corrigió" % (", ".join(missing) or "TunaGx.cmake"))
+        return "**no aplicado**: tuna_gx con otra forma (%s)" % (", ".join(missing) or "TunaGx.cmake")
+    dst = os.path.join(dst_rt, "tuna_gx")
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    for old, new, _what in GX_ALPHA_EDITS:
+        text = text.replace(old, new)
+    _wr(os.path.join(dst, "src", "gl_renderer.cpp"), text)
+    _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
+    return "copia propia en tuna_gx/: copias y mezcla leen alfa 1 sin RGBA6_Z24"
+
+
 def patch_nand_move(dst_rt):
     """NANDMove_HLE devolvía NAND_RESULT_EXISTS si el destino existía.
 
@@ -890,6 +949,7 @@ def main(argv=None):
     window = patch_window(dst_rt, int(slots["ventana"][0], 16), int(slots["ventana"][1], 16))
     gxm2 = patch_gx_mem2(dst_rt)
     nmove = patch_nand_move(dst_rt)
+    gxalpha = patch_tuna_gx_alpha(dst_rt, a.workspace)
     pad = ss_input.patch_pad(dst_rt)
     inherited = turn_off(root, set(ss_addresses(a.symbols, set(ss_input.REPLACES)).values()))
     taken = taken_addresses(root)
@@ -918,6 +978,7 @@ def main(argv=None):
           "| ventana de los RELs | %s |" % window,
           "| MEM2 de Tuna GX | %s |" % gxm2,
           "| NANDMove | %s |" % nmove,
+          "| alfa del EFB en RGB8_Z24 (Tuna GX) | %s |" % gxalpha,
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
               nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),

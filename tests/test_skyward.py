@@ -607,6 +607,37 @@ class Skyward(unittest.TestCase):
             self.assertEqual(res["80390010"]["destino"], "80571234")
             self.assertEqual(res["80390010"]["confianza"], "alta")
 
+    def test_tuna_gx_alfa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = os.path.join(tmp, "ws")
+            rt = os.path.join(ws, "runtime-skyward-soup01")
+            os.makedirs(os.path.join(ws, "tuna_gx", "src"))
+            os.makedirs(os.path.join(rt, "cmake"))
+            gl = "".join(old for old, _n, _w in ss_runtime.GX_ALPHA_EDITS)
+            with open(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp"), "w") as fh:
+                fh.write(gl)
+            with open(os.path.join(ws, "tuna_gx", "CMakeLists.txt"), "w") as fh:
+                fh.write("# tuna_gx\n")
+            with open(os.path.join(rt, "cmake", "TunaGx.cmake"), "w") as fh:
+                fh.write('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../../tuna_gx" CACHE PATH\n'
+                         '    "Biblioteca tuna_gx de Tuna Kart")\n')
+            rep = ss_runtime.patch_tuna_gx_alpha(rt, ws)
+            self.assertTrue(rep.startswith("copia propia"), rep)
+            new = read_text(os.path.join(rt, "tuna_gx", "src", "gl_renderer.cpp"))
+            self.assertIn("if (u_alpha_one != 0) c.a = 1.0;", new)
+            self.assertIn("(it.copyPixFmt & 7) != 1", new)
+            self.assertEqual(read_text(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp")), gl)  # el de Tuna Kart no se toca
+            self.assertIn('"${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH', read_text(os.path.join(rt, "cmake", "TunaGx.cmake")))
+            # con otra forma no se aplica nada
+            with open(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp"), "w") as fh:
+                fh.write("// otro\n")
+            otro = os.path.join(ws, "runtime-skyward-otro")
+            os.makedirs(os.path.join(otro, "cmake"))
+            with open(os.path.join(otro, "cmake", "TunaGx.cmake"), "w") as fh:
+                fh.write('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../../tuna_gx" CACHE PATH\n    "x")\n')
+            self.assertIn("no aplicado", ss_runtime.patch_tuna_gx_alpha(otro, ws))
+            self.assertFalse(os.path.exists(os.path.join(otro, "tuna_gx")))
+
     def test_ss_runtime(self):
         """Copia del runtime con una sustitución movida, una variable movida,
         kFacts de SOUP01, la ventana de 12 MiB y tuna_rel; el C++ de tuna_rel

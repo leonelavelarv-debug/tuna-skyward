@@ -24,7 +24,8 @@ lleva sus símbolos a tu disco europeo.
 | 2.2 | Copia del runtime llevada a SOUP01 (`preparar_runtime.sh`), compilación x86 (`compilar.sh`) y arranque (`arrancar.sh`) | arranca: el juego dibuja con Tuna GX (0.5.7: aviso del Wii Remote) |
 | 2.3 | Wii Remote virtual: Wii Remote + Nunchuk + Wii MotionPlus desde el mando o el teclado (`tools/runtime/ss_input.py`) | 0.6.1: el juego lo configura y recibe los espadazos |
 | 2.4 | Copia de `rels.arc` a la NAND (dDyl) en el host: las lecturas asíncronas del runtime avisan antes de volver y la copia del juego se quedaba esperando | 0.6.2: funciona (llega a la pantalla del nombre) |
-| 2.5 | `GXPeekZ` responde "nada delante" (el runtime no tiene la ventana del EFB en 0xC8000000 y cada lectura volcaba el estado de la CPU) | 0.6.3: por probar |
+| 2.5 | `GXPeekZ` responde "nada delante" (el runtime no tiene la ventana del EFB en 0xC8000000 y cada lectura volcaba el estado de la CPU) | 0.6.3: funciona |
+| 2.6 | Alfa del EFB en `RGB8_Z24`: copias y mezcla lo leen como 1, como la Wii (el DOF dejaba la pantalla oscura con un recuadro claro). Copia propia de `tuna_gx` dentro del runtime; el de Tuna Kart no cambia | 0.6.4: por probar |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)
