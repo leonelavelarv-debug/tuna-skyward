@@ -517,6 +517,25 @@ class Skyward(unittest.TestCase):
             self.assertIn("plan nativo de Tuna (no se traducen): **1**", md)
             self.assertIn("`daPlayer_ctor`", md)
 
+    def test_proyecto_huecos(self):
+        """Una función que el puerto no ubicó (solo se llega por vtable) entra al MAP
+        si la anterior acaba comprobada; no si la anterior es dudosa."""
+        W = lambda *ws: b"".join(struct.pack(">I", w) for w in ws)
+        base = 0x80004000
+        code = (W(0x38600000, 0x38800000, BLR, 0)               # 80004000 conocida (0xC) + relleno
+                + W(0x9421FFF0, 0x7C0802A6, 0x38210010, BLR)    # 80004010 desconocida (vtable)
+                + W(0x9421FFF0, 0x38210010, BLR, 0)             # 80004020 otra desconocida (prólogo)
+                + W(0x38600002, BLR, 0, 0)                      # 80004030 conocida (dudosa, 0x8)
+                + W(0x38600003, BLR, 0, 0)                      # 80004040 hueco tras dudosa: no
+                + W(0x38600004, BLR, 0, 0))                     # 80004050 conocida
+        img = ss_proyecto.Image(dol_with_text(code, base))
+        funcs = [(base, 0xC, "confirmada"), (base + 0x30, 0x8, "dudosa"), (base + 0x50, 0x8, "supuesta")]
+        got = ss_proyecto.fill_gaps(img, funcs, {base: "a", base + 0x30: "b", base + 0x50: "c"})
+        self.assertEqual(got, [base + 0x10, base + 0x20])
+        # una función conocida que empieza dentro del tamaño de otra: no se inventa nada
+        got = ss_proyecto.fill_gaps(img, [(base, 0x2C, "supuesta")], {base: "a", base + 0x10: "x"})
+        self.assertEqual(got, [])
+
     def test_xref_gaddr(self):
         """Una variable sin nombre de MKW (MKW_GADDR) se encuentra en Skyward Sword
         por la instrucción que la forma en la función del mismo nombre."""

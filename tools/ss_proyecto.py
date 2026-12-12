@@ -24,11 +24,20 @@ Detalles:
   (_save_gpr_N, _rest_gpr_N, _save_fpr_N, _rest_fpr_N): aquí se calculan a
   partir de __save_gpr y compañía y se comprueban instrucción por instrucción
   en tu DOL (stw/lwz/stfd/lfd rN, x(r11)).
+* Huecos: una función que el puerto de símbolos no pudo ubicar en tu disco
+  (cambia en la versión PAL) no está en symbols.txt. Si solo se llega a ella
+  por un puntero (una vtable), el traductor no la encuentra y el juego se
+  para con "not translated". Por eso, detrás de cada función cuyo final está
+  comprobado (acaba en blr/bctr/b/rfi/trap), el código que sigue hasta la
+  siguiente función conocida se añade al MAP como función (tuna_hueco_XXXXXXXX),
+  y dentro del hueco también cada inicio alineado a 16 tras un final y relleno
+  de ceros o un prólogo (stwu r1 / mflr r0). Vale para el DOL y los RELs.
 * La fase 1 no lleva sustituciones nativas: el traductor dirá qué funciones
   tienen instrucciones que no sabe traducir (las del SDK que Tuna hará en
   nativo). `ss_informe_traduccion.py` lo resume.
 """
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -41,7 +50,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import rel_prelink  # noqa: E402
 
-SYM = re.compile(r'^(\S+) = (\.\w+):0x([0-9A-Fa-f]+); // type:function size:0x([0-9A-Fa-f]+)')
+SYM = re.compile(r'^(\S+) = (\.\w+):0x([0-9A-Fa-f]+); // type:function size:0x([0-9A-Fa-f]+)(.*)$')
+PUERTO = re.compile(r'puerto:(\w+)')
 REL_WINDOW_END = 0x82400000
 # familia del traductor -> (función de CodeWarrior, opcode, ¿coma flotante?)
 THUNKS = {
@@ -87,6 +97,104 @@ def read_symbols(path):
         if m:
             out.append((int(m[3], 16), int(m[4], 16), m[1]))
     return out
+
+
+def read_funcs(path):
+    """[(addr, size, estado)] con el estado del puerto ("confirmada" si no lleva etiqueta)."""
+    out = []
+    for line in _lines(path):
+        m = SYM.match(line)
+        if m:
+            t = PUERTO.search(m[5] or "")
+            out.append((int(m[3], 16), int(m[4], 16), t[1] if t else "confirmada"))
+    return out
+
+
+def rel_funcs(config, slots_path):
+    """Funciones de los RELs con dirección fija y tamaño: rel_slots.json + config/<juego>/rels/."""
+    if not os.path.isfile(slots_path):
+        return []
+    with open(slots_path, encoding="utf-8") as fh:
+        slots = json.load(fh)
+    out = []
+    for m in slots.get("modulos", []):
+        cfg_rel = os.path.join(config, "rels", m["nombre"])
+        sp, sy = os.path.join(cfg_rel, "splits.txt"), os.path.join(cfg_rel, "symbols.txt")
+        if not (os.path.isfile(sp) and os.path.isfile(sy)):
+            continue
+        names = []
+        for line in _lines(sp):
+            mm = re.match(r'\s+(\.\w+)\s+type:', line)
+            if mm:
+                names.append(mm[1])
+            elif names and line.strip() and not line[0].isspace():
+                break
+        secs = sorted(m["secciones"], key=lambda x: x["indice"])
+        if len(secs) != len(names):
+            continue
+        code = {n: int(x["dir"], 16) for n, x in zip(names, secs) if x["tipo"] == "codigo"}
+        for line in _lines(sy):
+            mm = SYM.match(line)
+            if mm and mm[2] in code:
+                t = PUERTO.search(mm[5] or "")
+                out.append((code[mm[2]] + int(mm[3], 16), int(mm[4], 16), t[1] if t else "confirmada"))
+    return out
+
+
+def is_terminator(w):
+    return (w in (0x4E800020, 0x4E800420, 0x4C000064, 0x7FE00008)
+            or (w >> 26 == 18 and w & 1 == 0))                     # b / ba sin enlace
+
+
+def is_prologue(w):
+    return w >> 16 == 0x9421 or w == 0x7C0802A6                    # stwu r1,-n(r1) / mflr r0
+
+
+def fill_gaps(img, funcs, known):
+    """Inicios de función en el código que sigue a una función con final comprobado
+    y que ninguna función conocida cubre. -> [dirección]"""
+    segs = img.text_segments()
+
+    def seg_of(a):
+        for sa, sz in segs:
+            if sa <= a < sa + sz:
+                return sa, sa + sz
+        return None
+
+    starts = sorted(set(a for a, _, _ in funcs) | set(known))
+    found = set()
+    for a, size, st in sorted(funcs):
+        if st == "dudosa" or size < 4 or a % 4:
+            continue
+        end = a + size
+        seg = seg_of(a)
+        if seg is None or end > seg[1]:
+            continue
+        k = bisect.bisect_right(starts, a)
+        if k < len(starts) and starts[k] < end:                     # otra función empieza dentro
+            continue
+        last = img.word(end - 4)
+        if last is None or not is_terminator(last):
+            continue
+        nxt = min(starts[k] if k < len(starts) else seg[1], seg[1])
+        p = end
+        while p < nxt and img.word(p) == 0:
+            p += 4
+        if p >= nxt:
+            continue
+        found.add(p)
+        q = p
+        while q < nxt:
+            w = img.word(q)
+            q += 4
+            if w is None or not is_terminator(w):
+                continue
+            j, pad = q, False
+            while j < nxt and img.word(j) == 0:
+                j, pad = j + 4, True
+            if j < nxt and j % 16 == 0 and (pad or is_prologue(img.word(j))):
+                found.add(j)
+    return sorted(found - set(known))
 
 
 def sda_bases(img, init_registers):
@@ -264,6 +372,10 @@ def make_project(prelink, config, ws, juego, sondeo=False):
     sda, sda2 = sda_bases(img, init_regs)
     thunks = find_thunks(img, symbols)
     entries = build_map(symbols, os.path.join(prelink, "MAP_rels.txt"), thunks)
+    funcs = read_funcs(os.path.join(config, "symbols.txt")) + rel_funcs(config, os.path.join(prelink, "rel_slots.json"))
+    gaps = fill_gaps(img, funcs, entries)
+    for a in gaps:
+        entries[a] = f"tuna_hueco_{a:08X}"
 
     pid = f"skyward-{juego.lower()}"
     proj_rel = f"projects/{pid}"
@@ -284,7 +396,11 @@ def make_project(prelink, config, ws, juego, sondeo=False):
     info = {"proyecto": f"{proj_rel}/recomp.yml", "entrada": f"{entry:08X}", "sda_base": f"{sda:08X}",
             "sda2_base": f"{sda2:08X}", "init_registers": f"{init_regs:08X}",
             "thunks": {k: f"{v:08X}" for k, v in thunks.items()}, "funciones_en_map": len(entries),
+            "funciones_en_huecos": len(gaps),
             "runtime": runtime_rel or "sin sustituciones (fase 1)"}
+    with open(os.path.join(proj, "huecos.txt"), "w", encoding="utf-8") as fh:
+        fh.write("# funciones que el puerto de símbolos no ubicó, encontradas en los huecos del código\n")
+        fh.writelines(f"{a:08X}\n" for a in gaps)
     with open(os.path.join(proj, "proyecto.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=1)
     return info
