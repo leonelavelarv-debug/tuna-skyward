@@ -512,6 +512,34 @@ def patch_nand_publish(dst_rt):
     return "setting.txt sin enlaces duros (link() o renameat2 sin reemplazar)"
 
 
+# Dentro de Docker con emulación ARM, el file(GLOB) de CMake sobre third_party/cryptopp
+# (carpeta compartida de Windows, 408 archivos) sale vacío al configurar el proyecto,
+# aunque ls y un cmake -P con el mismo GLOB sí ven los 202 .cpp: "No SOURCES given to
+# target: mkw_cryptopp". La lista se escribe aquí, desde WSL, con los mismos nombres.
+CRYPTOPP_GLOB_RX = re.compile(r'file\(GLOB MKW_CRYPTOPP_SOURCES CONFIGURE_DEPENDS\s*\n\s*'
+                              r'"\$\{CMAKE_CURRENT_LIST_DIR\}/third_party/cryptopp/\*\.cpp"\)')
+
+
+def patch_cryptopp_list(dst_rt):
+    """Lista fija de los .cpp de Crypto++ en lugar del GLOB (falla en Docker ARM)."""
+    path = os.path.join(dst_rt, "CMakeLists.txt")
+    src = os.path.join(dst_rt, "third_party", "cryptopp")
+    if not os.path.isfile(path) or not os.path.isdir(src):
+        return "sin cambiar (no hay CMakeLists.txt o third_party/cryptopp)"
+    text = _rd(path)
+    if "tuna-skyward: lista fija de Crypto++" in text:
+        return "ya estaba"
+    names = sorted(n for n in os.listdir(src) if n.endswith(".cpp") and os.path.isfile(os.path.join(src, n)))
+    if not names or len(CRYPTOPP_GLOB_RX.findall(text)) != 1:
+        print("AVISO: CMakeLists.txt cambió; Crypto++ sigue con file(GLOB) (en Docker ARM puede salir vacío)")
+        return "**no aplicado**: CMakeLists.txt con otra forma"
+    body = "".join('        "${CMAKE_CURRENT_LIST_DIR}/third_party/cryptopp/%s"\n' % n for n in names)
+    lst = ("# tuna-skyward: lista fija de Crypto++ (el GLOB sale vacío en Docker con emulación ARM)\n"
+           "    set(MKW_CRYPTOPP_SOURCES\n" + body + "    )")
+    _wr(path, CRYPTOPP_GLOB_RX.sub(lambda m: lst, text))
+    return "lista fija de %d .cpp (sin GLOB)" % len(names)
+
+
 def patch_nand_move(dst_rt):
     """NANDMove_HLE devolvía NAND_RESULT_EXISTS si el destino existía.
 
@@ -1112,6 +1140,7 @@ def main(argv=None):
     nmove = patch_nand_move(dst_rt)
     gxalpha = patch_tuna_gx_alpha(dst_rt, a.workspace)
     nandpub = patch_nand_publish(dst_rt)
+    cryptopp = patch_cryptopp_list(dst_rt)
     pad = ss_input.patch_pad(dst_rt)
     inherited = turn_off(root, set(ss_addresses(a.symbols, set(ss_input.REPLACES)).values()))
     taken = taken_addresses(root)
@@ -1142,6 +1171,7 @@ def main(argv=None):
           "| NANDMove | %s |" % nmove,
           "| alfa del EFB en RGB8_Z24 (Tuna GX) | %s |" % gxalpha,
           "| NAND en exFAT (setting.txt de la consola) | %s |" % nandpub,
+          "| Crypto++ en Docker ARM (CMakeLists.txt) | %s |" % cryptopp,
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
               nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),
@@ -1176,7 +1206,8 @@ def main(argv=None):
     print("llamadas directas: %d llevadas, %d sin dirección" % (
         sum(1 for g in guest if g[1].startswith("MKW_GUEST") and g[3] is not None), len(gp)))
     for k, v in (("kFacts", facts), ("región de identidad", identity), ("entrada", entry), ("r13/r2", sda), ("ventana", window),
-                 ("IOS", ios), ("MEM2 GX", gxm2), ("NANDMove", nmove), ("StaticR", staticr)):
+                 ("IOS", ios), ("MEM2 GX", gxm2), ("NANDMove", nmove), ("StaticR", staticr),
+                 ("alfa del EFB", gxalpha), ("NAND exFAT", nandpub), ("Crypto++", cryptopp)):
         print("%s: %s" % (k, v))
     print("tuna_rel: %d módulos" % nmods)
     print("tuna_ss: %s" % "; ".join("%s %s" % x for x in ss_hle))

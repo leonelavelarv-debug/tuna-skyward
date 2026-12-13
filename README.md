@@ -29,6 +29,7 @@ lleva sus símbolos a tu disco europeo.
 | 3.1 | Consola: `setting.txt` de la NAND sin enlaces duros (exFAT/FAT no tiene `link()`), como en Tuna Galaxy 2 | 0.7.1: por probar |
 | 3.2 | Select + Start 1,5 s cierra el juego (en la consola no había forma de volver a KNULLI) | 0.7.2: por probar |
 | 3.3 | Tuna GX reinterpreta el EFB al cambiar entre `RGB8_Z24` y `RGBA6_Z24` (como la Wii y Dolphin): el DOF guarda su máscara en esos bits; sin esto la escena salía en un recuadro | 0.7.3: por probar |
+| 3.4 | Crypto++ con lista fija de `.cpp` en el `CMakeLists.txt` de la copia: dentro de Docker con emulación ARM el `file(GLOB)` salía vacío (`No SOURCES given to target: mkw_cryptopp`) | 0.7.4 |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)

@@ -619,6 +619,26 @@ class Skyward(unittest.TestCase):
             self.assertIn("TunaNandSettings::PublishNoReplace", new)
             self.assertTrue(os.path.isfile(os.path.join(rt, "include", "tuna_nand_publish.h")))
 
+    def test_cryptopp_lista(self):
+        with tempfile.TemporaryDirectory() as rt:
+            cp = os.path.join(rt, "third_party", "cryptopp")
+            os.makedirs(cp)
+            for n in ("3way.cpp", "zinflate.cpp", "sha.h", "test.cpp"):
+                open(os.path.join(cp, n), "w").close()
+            with open(os.path.join(rt, "CMakeLists.txt"), "w") as fh:
+                fh.write('if(NOT MKW_NATIVE_PREBUILT_DIR)\n'
+                         '    file(GLOB MKW_CRYPTOPP_SOURCES CONFIGURE_DEPENDS\n'
+                         '        "${CMAKE_CURRENT_LIST_DIR}/third_party/cryptopp/*.cpp")\n'
+                         '    list(FILTER MKW_CRYPTOPP_SOURCES EXCLUDE REGEX "/(test)\\\\.cpp$")\n'
+                         '    add_library(mkw_cryptopp STATIC ${MKW_CRYPTOPP_SOURCES})\nendif()\n')
+            self.assertEqual(ss_runtime.patch_cryptopp_list(rt), "lista fija de 3 .cpp (sin GLOB)")
+            self.assertEqual(ss_runtime.patch_cryptopp_list(rt), "ya estaba")
+            new = read_text(os.path.join(rt, "CMakeLists.txt"))
+            self.assertNotIn("file(GLOB MKW_CRYPTOPP_SOURCES", new)
+            self.assertIn('"${CMAKE_CURRENT_LIST_DIR}/third_party/cryptopp/zinflate.cpp"', new)
+            self.assertNotIn("sha.h", new)
+            self.assertIn("list(FILTER MKW_CRYPTOPP_SOURCES", new)
+
     def test_consola(self):
         import subprocess
         base = os.path.join(os.path.dirname(__file__), "..")
