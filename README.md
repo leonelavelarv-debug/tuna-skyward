@@ -28,6 +28,7 @@ lleva sus símbolos a tu disco europeo.
 | 2.6 | Alfa del EFB en `RGB8_Z24`: copias y mezcla lo leen como 1, como la Wii (el DOF dejaba la pantalla oscura con un recuadro claro). Copia propia de `tuna_gx` dentro del runtime; el de Tuna Kart no cambia. Con F12 el registro dice el formato del EFB (`pf`) de cada lote y copia | 0.6.4: sin cambio en pantalla; 0.6.5 añade diagnóstico |
 | 3.1 | Consola: `setting.txt` de la NAND sin enlaces duros (exFAT/FAT no tiene `link()`), como en Tuna Galaxy 2 | 0.7.1: por probar |
 | 3.2 | Select + Start 1,5 s cierra el juego (en la consola no había forma de volver a KNULLI) | 0.7.2: por probar |
+| 3.3 | Tuna GX reinterpreta el EFB al cambiar entre `RGB8_Z24` y `RGBA6_Z24` (como la Wii y Dolphin): el DOF guarda su máscara en esos bits; sin esto la escena salía en un recuadro | 0.7.3: por probar |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)

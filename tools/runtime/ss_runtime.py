@@ -338,6 +338,107 @@ GX_ALPHA_EDITS = (
      "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n"
      "    port_log(\"tuna-skyward: EFB sin alfa (RGB8_Z24) = alfa 1 en copias y mezcla (uniform %d)\", (int)sTunaSSAlphaOneLoc);\n",
      "línea de arranque"),
+    # Reinterpretación del EFB al cambiar de formato (como la Wii y Dolphin): con RGB8_Z24
+    # los 24 bits son R8 G8 B8; con RGBA6_Z24 los mismos bits se leen como R6 G6 B6 A6.
+    # El DOF de Skyward Sword dibuja en RGB8 y cambia a RGBA6 para sacar la máscara del
+    # alfa (los 6 bits bajos del azul); sin esto, la escena final salía en un recuadro.
+    ("static const char* kCopyFs = R\"(#version 320 es\n",
+     "static const char* kTunaSSReinterpretFs = R\"(#version 320 es\n"
+     "precision highp float;\n"
+     "precision highp int;  // 24 bits por píxel: mediump (16 bits en la Mali) no alcanza\n"
+     "uniform highp sampler2D s_src;\n"
+     "uniform int u_to6;\n"
+     "out vec4 o;\n"
+     "void main() {\n"
+     "    vec4 c = texelFetch(s_src, ivec2(gl_FragCoord.xy), 0);\n"
+     "    if (u_to6 != 0) {\n"
+     "        uvec3 b = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));\n"
+     "        uint v = (b.r << 16) | (b.g << 8) | b.b;\n"
+     "        uvec4 s = uvec4(v >> 18, (v >> 12) & 63u, (v >> 6) & 63u, v & 63u);\n"
+     "        o = vec4((s << 2) | (s >> 4)) / 255.0;\n"
+     "    } else {\n"
+     "        uvec4 s = uvec4(round(clamp(c, 0.0, 1.0) * 255.0)) >> 2;\n"
+     "        uint v = (s.r << 18) | (s.g << 12) | (s.b << 6) | s.a;\n"
+     "        o = vec4(float(v >> 16), float((v >> 8) & 255u), float(v & 255u), 255.0) / 255.0;\n"
+     "    }\n"
+     "}\n"
+     ")\";\n"
+     "static GLuint sTunaSSReinterpretProg = 0, sTunaSSReinterpretTex = 0, sTunaSSReinterpretFbo = 0;\n"
+     "static GLint sTunaSSReinterpretTo6 = -1;\n"
+     "static int sTunaSSReinterpretW = 0, sTunaSSReinterpretH = 0, sTunaSSEfbPf = -1;\n"
+     "static unsigned sTunaSSReinterprets = 0;\n"
+     "static const char* kCopyFs = R\"(#version 320 es\n", "shader de reinterpretación"),
+    ("    copyRectLoc = glGetUniformLocation(copyProgram, \"u_rect\");\n",
+     "    copyRectLoc = glGetUniformLocation(copyProgram, \"u_rect\");\n"
+     "    {  // tuna-skyward: reinterpretación RGB8 <-> RGBA6 del EFB\n"
+     "        GLuint rvs = compileShader(GL_VERTEX_SHADER, kCopyVs), rfs = compileShader(GL_FRAGMENT_SHADER, kTunaSSReinterpretFs);\n"
+     "        if (rvs && rfs) sTunaSSReinterpretProg = linkProgram(rvs, rfs);\n"
+     "        if (rvs) glDeleteShader(rvs);\n"
+     "        if (rfs) glDeleteShader(rfs);\n"
+     "        if (sTunaSSReinterpretProg) sTunaSSReinterpretTo6 = glGetUniformLocation(sTunaSSReinterpretProg, \"u_to6\");\n"
+     "        port_log(\"tuna-skyward: reinterpretación del EFB RGB8 <-> RGBA6 %s\", sTunaSSReinterpretProg ? \"lista\" : \"NO disponible\");\n"
+     "    }\n", "programa de reinterpretación"),
+    ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
+     "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
+     "// se leen de otra forma. Se copia el color y se reescribe con el shader de arriba.\n"
+     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6) {\n"
+     "    if (!sTunaSSReinterpretProg) return;\n"
+     "    if (sTunaSSReinterpretW != t.width || sTunaSSReinterpretH != t.height) {\n"
+     "        if (sTunaSSReinterpretTex) {\n"
+     "            glDeleteTextures(1, &sTunaSSReinterpretTex);\n"
+     "            glDeleteFramebuffers(1, &sTunaSSReinterpretFbo);\n"
+     "        }\n"
+     "        glGenTextures(1, &sTunaSSReinterpretTex);\n"
+     "        glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);\n"
+     "        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, t.width, t.height);\n"
+     "        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);\n"
+     "        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);\n"
+     "        glGenFramebuffers(1, &sTunaSSReinterpretFbo);\n"
+     "        glBindFramebuffer(GL_FRAMEBUFFER, sTunaSSReinterpretFbo);\n"
+     "        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sTunaSSReinterpretTex, 0);\n"
+     "        sTunaSSReinterpretW = t.width;\n"
+     "        sTunaSSReinterpretH = t.height;\n"
+     "    }\n"
+     "    glDisable(GL_SCISSOR_TEST);\n"
+     "    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);\n"
+     "    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sTunaSSReinterpretFbo);\n"
+     "    glBlitFramebuffer(0, 0, t.width, t.height, 0, 0, t.width, t.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);\n"
+     "    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);\n"
+     "    glViewport(0, 0, t.width, t.height);\n"
+     "    glDisable(GL_BLEND);\n"
+     "    glDisable(GL_DEPTH_TEST);\n"
+     "    glDisable(GL_CULL_FACE);\n"
+     "    const GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);\n"
+     "    glDisable(GL_STENCIL_TEST);\n"
+     "    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);\n"
+     "    glUseProgram(sTunaSSReinterpretProg);\n"
+     "    glUniform1i(sTunaSSReinterpretTo6, to6 ? 1 : 0);\n"
+     "    glActiveTexture(GL_TEXTURE0);\n"
+     "    glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);\n"
+     "    glBindSampler(0, 0);\n"
+     "    glBindVertexArray(vao);\n"
+     "    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);\n"
+     "    if (stencil) glEnable(GL_STENCIL_TEST);\n"
+     "    if (sTunaSSReinterprets++ < 4) port_log(\"tuna-skyward: EFB reinterpretado a %s\", to6 ? \"RGBA6\" : \"RGB8\");\n"
+     "}\n\n"
+     "void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
+     "función de reinterpretación"),
+    ("        bool toHudTarget = inHudSection && hudMode == HudMode::Target;\n        if (it.type == IT_COPY) {\n",
+     "        bool toHudTarget = inHudSection && hudMode == HudMode::Target;\n"
+     "        if (cur == &efb && !toHudTarget && (it.type == IT_COPY || (it.program && it.idxCount))) {\n"
+     "            const int pf = (int)(it.copyPixFmt & 7);  // tuna-skyward: formato del EFB de este paso\n"
+     "            if (pf <= 1) {\n"
+     "                if (sTunaSSEfbPf >= 0 && sTunaSSEfbPf <= 1 && pf != sTunaSSEfbPf) {\n"
+     "                    TunaSSReinterpretEfb(efb, copyVao, pf == 1);\n"
+     "                    glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);\n"
+     "                    lastProgram = ~0u;\n"
+     "                    lastVao = ~0u;\n"
+     "                    gs.forget();\n"
+     "                }\n"
+     "                sTunaSSEfbPf = pf;\n"
+     "            }\n"
+     "        }\n"
+     "        if (it.type == IT_COPY) {\n", "cambio de formato en el bucle de dibujo"),
 )
 GX_CMAKE_RX = re.compile(r'set\(TUNA_GX_DIR "\$\{CMAKE_CURRENT_LIST_DIR\}/\.\./\.\./tuna_gx" CACHE PATH\s*\n\s*"[^"\n]*"\)')
 GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH\n'
@@ -365,7 +466,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
     _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
-    return "copia propia en tuna_gx/: copias y mezcla leen alfa 1 sin RGBA6_Z24"
+    return "copia propia en tuna_gx/: alfa 1 sin RGBA6_Z24 y reinterpretación RGB8 <-> RGBA6"
 
 
 # En la consola (KNULLI) ports/ está en exFAT/FAT: no hay enlaces duros y link() falla,
