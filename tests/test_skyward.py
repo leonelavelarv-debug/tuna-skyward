@@ -607,6 +607,18 @@ class Skyward(unittest.TestCase):
             self.assertEqual(res["80390010"]["destino"], "80571234")
             self.assertEqual(res["80390010"]["confianza"], "alta")
 
+    def test_nand_exfat(self):
+        with tempfile.TemporaryDirectory() as rt:
+            os.makedirs(os.path.join(rt, "include"))
+            h = "".join(old + "\n" for old, _n in ss_runtime.NAND_PUB_EDITS)
+            with open(os.path.join(rt, "include", "nand_settings.h"), "w") as fh:
+                fh.write(h)
+            self.assertTrue(ss_runtime.patch_nand_publish(rt).startswith("setting.txt"))
+            self.assertEqual(ss_runtime.patch_nand_publish(rt), "ya estaba")
+            new = read_text(os.path.join(rt, "include", "nand_settings.h"))
+            self.assertIn("TunaNandSettings::PublishNoReplace", new)
+            self.assertTrue(os.path.isfile(os.path.join(rt, "include", "tuna_nand_publish.h")))
+
     def test_consola(self):
         import subprocess
         base = os.path.join(os.path.dirname(__file__), "..")

@@ -26,6 +26,7 @@ lleva sus símbolos a tu disco europeo.
 | 2.4 | Copia de `rels.arc` a la NAND (dDyl) en el host: las lecturas asíncronas del runtime avisan antes de volver y la copia del juego se quedaba esperando | 0.6.2: funciona (llega a la pantalla del nombre) |
 | 2.5 | `GXPeekZ` responde "nada delante" (el runtime no tiene la ventana del EFB en 0xC8000000 y cada lectura volcaba el estado de la CPU) | 0.6.3: funciona |
 | 2.6 | Alfa del EFB en `RGB8_Z24`: copias y mezcla lo leen como 1, como la Wii (el DOF dejaba la pantalla oscura con un recuadro claro). Copia propia de `tuna_gx` dentro del runtime; el de Tuna Kart no cambia. Con F12 el registro dice el formato del EFB (`pf`) de cada lote y copia | 0.6.4: sin cambio en pantalla; 0.6.5 añade diagnóstico |
+| 3.1 | Consola: `setting.txt` de la NAND sin enlaces duros (exFAT/FAT no tiene `link()`), como en Tuna Galaxy 2 | 0.7.1: por probar |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)

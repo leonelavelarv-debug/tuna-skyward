@@ -1,4 +1,4 @@
-# Copia Tuna Skyward a la consola (microSD o Samba) desde Windows.
+﻿# Copia Tuna Skyward a la consola (microSD o Samba) desde Windows.
 #   cd C:\tuna-skyward
 #   powershell -ExecutionPolicy Bypass -File scripts\desplegar_knulli.ps1
 #   ... -Datos C:\juegos\SOUP01\DATA   copia también TU disco extraído (sys\ y files\)

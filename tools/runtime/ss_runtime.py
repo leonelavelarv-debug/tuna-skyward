@@ -368,6 +368,49 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     return "copia propia en tuna_gx/: copias y mezcla leen alfa 1 sin RGBA6_Z24"
 
 
+# En la consola (KNULLI) ports/ está en exFAT/FAT: no hay enlaces duros y link() falla,
+# así que el runtime no podía publicar NAND/.../setting.txt y se cerraba al arrancar
+# ("Cannot persist NAND setting.txt"). Es el mismo arreglo de Tuna Galaxy 2
+# (tools/galaxy2/fix_nand_settings.py): renameat2(RENAME_NOREPLACE) si link() no se puede.
+NAND_PUB_INCLUDE = '#include "tuna_nand_publish.h"\n'
+NAND_PUB_LINK = '        published = ::link(temporary.c_str(), path.c_str()) == 0;'
+NAND_PUB_EDITS = (
+    ('#pragma once\n', '#pragma once\n\n' + NAND_PUB_INCLUDE),
+    ('    bool published = false;\n',
+     '    std::string publishError = "check free space, permissions and filesystem support";\n'
+     '    bool published = false;\n'),
+    (NAND_PUB_LINK, '#if defined(__linux__) && !defined(__ANDROID__)\n'
+     '        published = TunaNandSettings::PublishNoReplace(temporary.c_str(), path.c_str());\n'
+     '        if (!published) publishError = std::error_code(errno, std::generic_category()).message();\n'
+     '#else\n' + NAND_PUB_LINK + '\n#endif'),
+    ('"Cannot persist NAND setting.txt; check NAND directory permissions";',
+     '"Cannot persist NAND setting.txt (write/link/rename): " + publishError;'),
+)
+
+
+def patch_nand_publish(dst_rt):
+    """setting.txt de la NAND sin enlaces duros (exFAT/FAT de la consola)."""
+    path = os.path.join(dst_rt, "include", "nand_settings.h")
+    if not os.path.isfile(path):
+        return "sin cambiar (no hay include/nand_settings.h)"
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tuna_nand_publish.h")
+    with open(helper, "rb") as fh:
+        data = fh.read()
+    with open(os.path.join(dst_rt, "include", "tuna_nand_publish.h"), "wb") as fh:
+        fh.write(data)
+    text = _rd(path)
+    if NAND_PUB_INCLUDE in text:
+        return "ya estaba"
+    missing = [old[:40] for old, _new in NAND_PUB_EDITS if text.count(old) != 1]
+    if missing:
+        print("AVISO: nand_settings.h cambió; setting.txt sigue con link() (falla en exFAT)")
+        return "**no aplicado**: nand_settings.h con otra forma"
+    for old, new in NAND_PUB_EDITS:
+        text = text.replace(old, new)
+    _wr(path, text)
+    return "setting.txt sin enlaces duros (link() o renameat2 sin reemplazar)"
+
+
 def patch_nand_move(dst_rt):
     """NANDMove_HLE devolvía NAND_RESULT_EXISTS si el destino existía.
 
@@ -967,6 +1010,7 @@ def main(argv=None):
     gxm2 = patch_gx_mem2(dst_rt)
     nmove = patch_nand_move(dst_rt)
     gxalpha = patch_tuna_gx_alpha(dst_rt, a.workspace)
+    nandpub = patch_nand_publish(dst_rt)
     pad = ss_input.patch_pad(dst_rt)
     inherited = turn_off(root, set(ss_addresses(a.symbols, set(ss_input.REPLACES)).values()))
     taken = taken_addresses(root)
@@ -996,6 +1040,7 @@ def main(argv=None):
           "| MEM2 de Tuna GX | %s |" % gxm2,
           "| NANDMove | %s |" % nmove,
           "| alfa del EFB en RGB8_Z24 (Tuna GX) | %s |" % gxalpha,
+          "| NAND en exFAT (setting.txt de la consola) | %s |" % nandpub,
           "| StaticR.rel de MKW | %s |" % staticr,
           "| tuna_rel | %d módulos; OSLink %08X, OSLinkFixed %08X, OSUnlink %08X |" % (
               nmods, rel_syms["OSLink"], rel_syms["OSLinkFixed"], rel_syms["OSUnlink"]),
