@@ -125,6 +125,26 @@ void TunaSS_CaptureRawLocked(SDL_GameController* pad) {
         if (down(SDL_SCANCODE_V)) r.lt = 1.0f;
         if (down(SDL_SCANCODE_F)) r.rt = 1.0f;
     }
+    // Salir: Select + Start (− y + del Wii Remote) apretados 1,5 s cierra el juego, como
+    // Tuna Galaxy 2. En la consola no hay otra forma de volver a KNULLI.
+    static Uint32 quitSince = 0;
+    static bool quitSent = false;
+    const bool quitDown = (r.buttons & kTunaSSStart) && (r.buttons & kTunaSSBack);
+    if (!quitDown) {
+        quitSince = 0;
+        quitSent = false;
+    } else if (!quitSent) {
+        const Uint32 now = SDL_GetTicks();
+        if (quitSince == 0) quitSince = now ? now : 1;
+        if (now - quitSince >= 1500u) {
+            SDL_Event quit{};
+            quit.type = SDL_QUIT;
+            if (SDL_PushEvent(&quit) == 1) {
+                quitSent = true;
+                SDL_Log("[tuna-ss] Select + Start: saliendo");
+            }
+        }
+    }
     g_ssRaw = r;
 }
 
