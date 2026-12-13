@@ -26,10 +26,11 @@ lleva sus símbolos a tu disco europeo.
 | 2.4 | Copia de `rels.arc` a la NAND (dDyl) en el host: las lecturas asíncronas del runtime avisan antes de volver y la copia del juego se quedaba esperando | 0.6.2: funciona (llega a la pantalla del nombre) |
 | 2.5 | `GXPeekZ` responde "nada delante" (el runtime no tiene la ventana del EFB en 0xC8000000 y cada lectura volcaba el estado de la CPU) | 0.6.3: funciona |
 | 2.6 | Alfa del EFB en `RGB8_Z24`: copias y mezcla lo leen como 1, como la Wii (el DOF dejaba la pantalla oscura con un recuadro claro). Copia propia de `tuna_gx` dentro del runtime; el de Tuna Kart no cambia. Con F12 el registro dice el formato del EFB (`pf`) de cada lote y copia | 0.6.4: sin cambio en pantalla; 0.6.5 añade diagnóstico |
-| 3.1 | Consola: `setting.txt` de la NAND sin enlaces duros (exFAT/FAT no tiene `link()`), como en Tuna Galaxy 2 | 0.7.1: por probar |
-| 3.2 | Select + Start 1,5 s cierra el juego (en la consola no había forma de volver a KNULLI) | 0.7.2: por probar |
-| 3.3 | Tuna GX reinterpreta el EFB al cambiar entre `RGB8_Z24` y `RGBA6_Z24` (como la Wii y Dolphin): el DOF guarda su máscara en esos bits; sin esto la escena salía en un recuadro | 0.7.3: por probar |
-| 3.4 | Crypto++ con lista fija de `.cpp` en el `CMakeLists.txt` de la copia: dentro de Docker con emulación ARM el `file(GLOB)` salía vacío (`No SOURCES given to target: mkw_cryptopp`) | 0.7.4 |
+| 3.1 | Consola: `setting.txt` de la NAND sin enlaces duros (exFAT/FAT no tiene `link()`), como en Tuna Galaxy 2 | 0.7.1: funciona |
+| 3.2 | Select + Start 1,5 s cierra el juego (en la consola no había forma de volver a KNULLI) | 0.7.2: funciona |
+| 3.3 | Tuna GX reinterpreta el EFB al cambiar entre `RGB8_Z24` y `RGBA6_Z24` (como la Wii y Dolphin): el DOF guarda su máscara en esos bits; sin esto la escena salía en un recuadro | 0.7.3: corre en la consola (shader listo) pero el recuadro sigue |
+| 3.4 | Crypto++ con lista fija de `.cpp` en el `CMakeLists.txt` de la copia: dentro de Docker con emulación ARM el `file(GLOB)` salía vacío (`No SOURCES given to target: mkw_cryptopp`) | 0.7.4: compila |
+| 3.5 | Capturas de depuración de la consola (R3 con `TUNA_DEBUG=1`) en `tunaskyward/Capturas`, no en `/tmp` | 0.7.5 |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## PC (WSL)

@@ -67,8 +67,9 @@ if [ -f "$GAMEDIR/env.txt" ]; then
     case "$line" in *=*) export "${line%%=*}=${line#*=}"; echo "env.txt: $line" ;; esac
   done < "$GAMEDIR/env.txt"
 fi
-# Las vistas de depuración generan otros shaders: que no ensucien la caché.
-{ [ -n "$PETARI_GLVIS" ] || [ -n "$TUNA_DEBUG" ]; } && export TUNA_CACHE="/tmp/tuna_cache_vis"
+# Con TUNA_DEBUG/PETARI_GLVIS, Tuna GX ya manda sus shaders de depuración a
+# /tmp/tuna_cache_vis. TUNA_CACHE no se cambia aquí: las capturas de R3 van
+# junto a la caché, en tunaskyward/Capturas (visible por Samba), no en /tmp.
 export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
 echo "--- ldd"; ldd "$BIN"
 echo "--- ejecutando"
