@@ -833,7 +833,7 @@ class Skyward(unittest.TestCase):
             self.assertIn("TunaSS_CaptureRawLocked(pad && SDL_GameControllerGetAttached(pad)", pad)
             self.assertEqual(pad.count("SSEventLocked(ev);"), 1)
             self.assertIn("NaturalStep(r, ReadPlayer(ctx->gpr[13])", ss)
-            self.assertIn('extern "C" void TunaSS_ReadRaw(TunaSSRaw* out)', pad)
+            self.assertIn('extern "C" void TunaSS_ReadRaw(TunaSSRaw* out, bool menu)', pad)
             self.assertTrue(os.path.isfile(os.path.join(out, "include/tuna_ss_input.h")))
             self.assertIn("OSExecl sin dirección confirmada", read_text(os.path.join(out, "PORT.md")))
             # el original no se toca

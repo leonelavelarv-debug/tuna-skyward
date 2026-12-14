@@ -90,7 +90,14 @@ Mode DetectMode(const PlayerView& p) {
     return Mode::Foot;
 }
 
+struct MenuInput {
+    uint32_t last = 0, held = 0;
+    float dx = 0, dy = 0;
+    bool clock = false, blocked = false, leftHeld = false;
+};
+
 struct NaturalState {
+    MenuInput menu;
     Mode mode = Mode::Auto, forced = Mode::Auto;
     uint32_t player = 0, consumed = 0, prev = 0;
     uint32_t panel = 0;
@@ -117,6 +124,63 @@ void SSPoint(float x, float y, bool center) {
     const float gain = .24f + .76f*(x*x+y*y);
     g.yaw = center ? 0 : Clamp(g.yaw-x*gain*2.2f*kDt,-.59f,.59f);
     g.pitch = center ? 0 : Clamp(g.pitch+y*gain*1.8f*kDt,-.445f,.445f);
+}
+float SSMenuScale() {
+    const char* s = std::getenv("TUNA_SS_MENU_VEL");
+    if (!s || !*s) return 1.f;
+    char* end = nullptr;
+    long v = std::strtol(s, &end, 10);
+    return end != s && !*end && v >= 30 && v <= 150 ? float(v)*.01f : 1.f;
+}
+
+// Pantallas de selección y teclado de nombre. Integrar el tiempo de SDL una
+// vez, aunque el juego pida varias muestras KPAD entre dos presentaciones.
+void SSMenuPoint(TunaSSRaw& r, uint32_t b, uint32_t down, uint32_t hold) {
+    static const float scale = SSMenuScale();
+    auto& m = n.menu;
+    const uint32_t dt = m.clock ? std::min<uint32_t>(r.ms - m.last, 50u) : 16u;
+    m.last = r.ms;
+    m.clock = true;
+    const bool confirm = (hold & (kWA|kWB)) != 0;
+    const bool reset = (b & kTunaSSRStick) != 0;
+    if (down & kTunaSSRStick) g.yaw = g.pitch = 0;
+
+    // La navegación nativa repite mientras el Nunchuk esté inclinado.
+    // Dar un pulso cardinal por inclinación, sin transformar la cruceta.
+    const float lx = r.lx, ly = r.ly;
+    r.lx = r.ly = 0;
+    const float left = std::max(std::fabs(lx),std::fabs(ly));
+    if (left < .32f) m.leftHeld = false;
+    if (left >= .70f && !m.leftHeld) {
+        m.leftHeld = true;
+        if (!confirm && !reset) {
+            if (std::fabs(lx) >= std::fabs(ly)) r.lx = lx > 0 ? 1.f : -1.f;
+            else r.ly = ly > 0 ? 1.f : -1.f;
+        }
+    }
+
+    float x = r.rx*g.invX, y = r.ry*g.invY;
+    const float mag = std::sqrt(x*x+y*y);
+    if (mag <= .26f) m.blocked = false;
+    else if (confirm || reset || m.leftHeld) m.blocked = true;
+    if (n.neutral || confirm || reset || m.blocked || m.leftHeld || mag <= .26f) {
+        m.held = 0;
+        m.dx = m.dy = 0;
+        return;
+    }
+    // Sin inercia. Un toque o una inversión de dirección empieza despacio.
+    if (std::fabs(x) < .18f*std::fabs(y)) x = 0;
+    if (std::fabs(y) < .18f*std::fabs(x)) y = 0;
+    if (m.dx*x + m.dy*y <= 0) m.held = 0;
+    m.dx = x;
+    m.dy = y;
+    const float radius = (std::min(mag,1.f)-.26f)/.74f;
+    const float ramp = Clamp((float(m.held)-150.f)/300.f,0.f,1.f);
+    const float speed = (b & kTunaSSRShoulder) ? .065f : (.12f+.30f*ramp);
+    m.held = std::min<uint32_t>(m.held+dt,450u);
+    const float d = scale * speed * (.22f*radius + .78f*radius*radius) * (.001f*dt) / mag;
+    g.yaw = Clamp(g.yaw - x*d,-.59f,.59f);
+    g.pitch = Clamp(g.pitch + y*d*1.15f,-.445f,.445f);
 }
 void SSTrace(const PlayerView& p, Mode mode) {
     static const bool enabled = [] {
@@ -202,6 +266,9 @@ uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fs
         n.shake = n.pulse = 0;
         n.player = p.ptr;
         n.mode = mode;
+        n.menu = {};
+        // No convertir el movimiento a pie en una selección de menú.
+        if (mode == Mode::Menu && p.ptr) n.menu.leftHeld = true;
         g.sw = {};
     }
     const float yaw = g.yaw, pitch = g.pitch, roll = g.roll;
@@ -232,6 +299,9 @@ uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fs
     };
     switch (mode) {
     case Mode::Menu:
+        if (rt && !(n.consumed & ssRT) && !quit) hold |= kWA;
+        SSMenuPoint(r,b,down,hold);
+        break;
     case Mode::Aim:
         aim();
         break;

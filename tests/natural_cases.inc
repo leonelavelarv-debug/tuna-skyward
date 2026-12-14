@@ -1,5 +1,6 @@
 // Ejercitar ReadImpl y la salida KPAD completa con direcciones sintéticas big endian.
 void NaturalCases(CpuContext& ctx) {
+    setenv("TUNA_SS_MENU_VEL","100",1);
     setenv("TUNA_SS_ACCION_GLIFO","ab",1);
     setenv("TUNA_SS_ACCION_BOMBA","cd",1);
     setenv("TUNA_SS_ACCION_MIRA","error",1);

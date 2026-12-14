@@ -10,6 +10,16 @@ TUNA_SS_TRAZA=1
 
 Para jugar sin registros adicionales quita la línea de traza. Para volver al comportamiento anterior usa `TUNA_SS_ESPADA=stick` o `botones`. En PC sigue activo `stick` por omisión. Los clics L3 y R3 del mando quedan reservados al depurador cuando está activo. Si SDL invierte A/B y X/Y en tu sistema, prueba `TUNA_PAD_SWAP_AB=1`.
 
+## Seleccionar partida y escribir el nombre
+
+- Mueve el stick derecho a toques para ajustar la posición. Mantenlo inclinado para cruzar la pantalla. Al centrarlo se detiene.
+- Mantén R1 mientras mueves el derecho para afinar sobre una letra. R3 centra el puntero.
+- Confirma con A o R2. Si el stick seguía inclinado al pulsar, vuelve al centro antes de mover el puntero otra vez.
+- En pantallas con navegación por Nunchuk, el stick izquierdo da un paso por inclinación. Céntralo para el siguiente paso. La cruceta conserva sus botones de Wii.
+- Si la pantalla quedó en otro modo, usa → + R3 para forzar el puntero de menú. Al terminar pulsa → + A para volver al automático.
+
+El registro de arranque muestra `natural v1 / menu fino`. En `env.txt`, la velocidad de menú `TUNA_SS_MENU_VEL=100` es el nuevo ajuste normal. Prueba `70` para ir un 30 % más despacio. Se aceptan enteros de 30 a 150. Reinicia el port al cambiarlo. La mira de objetos y la rueda mantienen su comportamiento anterior.
+
 ## Durante la partida
 
 | Situación | Control físico | Respuesta virtual |

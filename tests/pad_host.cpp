@@ -80,6 +80,22 @@ int main() {
     now+=100;
     TunaSS_ReadRaw(&out); assert(out.rx==1 && out.ry==1);
     TunaSS_ReadRaw(&out); assert(out.rx==0 && out.ry==0);
+    // Pico, pulsación breve y retorno a reposo durante un cuadro lento.
+    // El menú conserva A y su liberación, sin mover el cursor tras soltarlo.
+    e.common.timestamp=now;
+    e.caxis={7,SDL_CONTROLLER_AXIS_RIGHTX,32767}; SSEventLocked(e);
+    e.type=SDL_CONTROLLERBUTTONDOWN;
+    e.cbutton={7,SDL_CONTROLLER_BUTTON_B}; SSEventLocked(e);
+    e.type=SDL_CONTROLLERBUTTONUP; SSEventLocked(e);
+    e.type=SDL_CONTROLLERAXISMOTION;
+    e.caxis={7,SDL_CONTROLLER_AXIS_RIGHTX,0}; SSEventLocked(e);
+    now+=64;
+    TunaSS_ReadRaw(&out,true);
+    assert(out.rx==0 && out.buttons==kTunaSSSouth && out.ms==now);
+    TunaSS_ReadRaw(&out,true);
+    assert(out.rx==0 && !out.buttons);
+    TunaSS_ReadRaw(&out,true);
+    assert(out.rx==0 && !ssInputs.size);
     e.type=SDL_CONTROLLERBUTTONDOWN;
     e.cbutton={7,SDL_CONTROLLER_BUTTON_B}; SSEventLocked(e);
     e.type=SDL_CONTROLLERBUTTONUP; SSEventLocked(e);

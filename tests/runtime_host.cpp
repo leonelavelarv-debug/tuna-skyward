@@ -23,7 +23,7 @@ struct Memory {
 };
 static int reads = 0;
 static TunaSSRaw raw{};
-extern "C" void TunaSS_ReadRaw(TunaSSRaw* out) { ++reads; *out = raw; }
+extern "C" void TunaSS_ReadRaw(TunaSSRaw* out, bool) { ++reads; *out = raw; }
 #include "runtime.inc"
 
 const std::filesystem::path& GetNandBasePath() {
@@ -33,6 +33,7 @@ const std::filesystem::path& GetNandBasePath() {
 extern "C" const char* DVDResolveHostPathForTest(const char* path) { return path; }
 
 #include "natural_cases.inc"
+#include "menu_cases.inc"
 
 int main() {
     setenv("TUNA_SS_ESPADA", "botones", 1);
@@ -53,6 +54,7 @@ int main() {
     assert(words[1] == kWA && words[2] == kWA);
 
     NaturalCases(ctx);
+    MenuCases();
     namespace fs = std::filesystem;
     const fs::path dest = "NAND/tmp/rels.arc";
     std::ofstream("src") << "abc";

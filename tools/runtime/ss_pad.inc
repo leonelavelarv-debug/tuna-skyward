@@ -41,6 +41,7 @@ static uint32_t SSPadBit(int button) {
 
 struct SSInputQueue {
     TunaSSRaw q[12]{}, latest{};
+    bool digitalEdge[12]{};
     unsigned first = 0, size = 0;
     static float radius2(const TunaSSRaw& v) { return v.rx*v.rx + v.ry*v.ry; }
     static int zone(const TunaSSRaw& v) {
@@ -61,14 +62,28 @@ struct SSInputQueue {
             return;
         }
         if (size == 12) first = size = 0;
-        q[(first + size++) % 12] = v;
+        const auto tail = (first + size++) % 12;
+        digitalEdge[tail] = digital;
+        q[tail] = v;
     }
-    TunaSSRaw read(uint32_t now) {
+    TunaSSRaw read(uint32_t now, bool menu = false) {
         while (size) {
-            const TunaSSRaw v = q[first];
+            const auto index = first;
             first = (first+1) % 12;
             --size;
-            if (now - v.ms <= 250) return v;
+            TunaSSRaw v = q[index];
+            if (now - v.ms > 250) continue;
+            if (menu) {
+                // Conservar pulsaciones breves, pero no reproducir los picos de
+                // combate cuando el usuario ya soltó el puntero.
+                if (!digitalEdge[index]) continue;
+                v.rx = latest.rx;
+                v.ry = latest.ry;
+                v.lx = latest.lx;
+                v.ly = latest.ly;
+                v.ms = now;
+            }
+            return v;
         }
         TunaSSRaw v = latest;
         v.ms = now;

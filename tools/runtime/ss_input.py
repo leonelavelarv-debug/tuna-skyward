@@ -56,7 +56,7 @@ struct TunaSSRaw {
     float lt, rt;   // gatillos 0..1 (V y F en el teclado)
 };
 
-extern "C" void TunaSS_ReadRaw(TunaSSRaw* out);
+extern "C" void TunaSS_ReadRaw(TunaSSRaw* out, bool menu = false);
 """
 
 PAD_CAPTURE = Path(__file__).with_name("ss_pad.inc").read_text(encoding="utf-8") + r"""
@@ -143,10 +143,10 @@ void TunaSS_CaptureRawLocked(SDL_GameController* pad) {
 
 PAD_ACCESSOR = r"""
 // tuna skyward: el Wii Remote virtual lee aquí (hilo del juego).
-extern "C" void TunaSS_ReadRaw(TunaSSRaw* out)
+extern "C" void TunaSS_ReadRaw(TunaSSRaw* out, bool menu)
 {
     std::lock_guard<std::mutex> lock(g_padMutex);
-    *out = SSNaturalPad() ? ssInputs.read(SDL_GetTicks()) : g_ssRaw;
+    *out = SSNaturalPad() ? ssInputs.read(SDL_GetTicks(), menu) : g_ssRaw;
 }
 """
 
@@ -263,7 +263,7 @@ void InitLocked() {
     g.invX = (ix && std::strcmp(ix, "1") == 0) ? -1.0f : 1.0f;
     g.invY = (iy && std::strcmp(iy, "1") == 0) ? -1.0f : 1.0f;
     std::fprintf(stderr, "[tuna-ss] Wii Remote virtual (MotionPlus + Nunchuk) en el canal 1; espada: %s\n",
-                 g.modo == Espada::Natural ? "natural v1" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
+                 g.modo == Espada::Natural ? "natural v1 / menu fino" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
 }
 
 float Dz(float v) { return std::fabs(v) < 0.15f ? 0.0f : v; }
@@ -484,7 +484,8 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
         cb = g.controlCb[0];
         if (sample) {
             TunaSSRaw r{};
-            TunaSS_ReadRaw(&r);
+            const bool menu = g.modo == Espada::Natural && (n.mode == Mode::Menu || n.mode == Mode::Auto);
+            TunaSS_ReadRaw(&r, menu);
             V3 rot{}, acc{}, fsAcc{};
             const uint32_t hold = g.modo == Espada::Natural
                 ? NaturalStep(r, ReadPlayer(ctx->gpr[13]), rot, acc, fsAcc)
