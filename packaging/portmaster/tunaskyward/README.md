@@ -8,16 +8,18 @@ archivos → Extraer todo el disco).
 ports/
   Skyward Sword.sh
   tunaskyward/
+    configurar.sh
+    Config.plantilla.toml
     tunaskyward          (el ejecutable que compila scripts/compilar_aarch64.sh)
     data/sys/            (de tu disco)
     data/files/          (de tu disco)
 ```
 
-Al arrancar el lanzador crea `UserData/` (configuración, partidas y capturas)
-y escribe todo lo que pasa en `launcher.log`. Opciones sin recompilar:
+Al arrancar el lanzador crea `UserData/` (configuración y partidas)
+y actualiza la ruta del disco en Config.toml. Registra el arranque en `launcher.log`. Opciones sin recompilar:
 copia `env.ejemplo.txt` como `env.txt`.
 
 Para salir: mantén **Select + Start** 1,5 s.
 
-Problema conocido: en las escenas con desenfoque de profundidad la imagen sale
-oscura con un recuadro claro.
+Las capturas de depuración van en Capturas/. En las escenas con desenfoque
+queda por validar el recuadro claro en la consola tras el ajuste de profundidad.

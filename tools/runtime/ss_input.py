@@ -128,14 +128,17 @@ void TunaSS_CaptureRawLocked(SDL_GameController* pad) {
     // Salir: Select + Start (− y + del Wii Remote) apretados 1,5 s cierra el juego, como
     // Tuna Galaxy 2. En la consola no hay otra forma de volver a KNULLI.
     static Uint32 quitSince = 0;
-    static bool quitSent = false;
+    static bool quitHeld = false, quitSent = false;
     const bool quitDown = (r.buttons & kTunaSSStart) && (r.buttons & kTunaSSBack);
     if (!quitDown) {
-        quitSince = 0;
+        quitHeld = false;
         quitSent = false;
     } else if (!quitSent) {
         const Uint32 now = SDL_GetTicks();
-        if (quitSince == 0) quitSince = now ? now : 1;
+        if (!quitHeld) {
+            quitHeld = true;
+            quitSince = now;
+        }
         if (now - quitSince >= 1500u) {
             SDL_Event quit{};
             quit.type = SDL_QUIT;
@@ -241,7 +244,7 @@ struct State {
     bool init = false;
     Espada modo = Espada::Stick;
     float invX = 1, invY = 1;
-    uint32_t prevRaw = 0, prevHold = 0;
+    uint32_t prevRaw = 0, prevHold = 0, consumed = 0;
     float yaw = 0, pitch = 0;           // postura: giro (+ a la izquierda) y cabeceo (+ arriba), radianes
     V3 angle{0, 0, 0};
     float posX = 0, posY = 0;
@@ -301,9 +304,7 @@ void AimLocked(float rx, float ry) {
 }
 
 // Una vuelta: botones, espada y postura. Devuelve los botones del Wii Remote.
-uint32_t StepLocked(V3& rot, V3& accOut, V3& fsAcc) {
-    TunaSSRaw r{};
-    TunaSS_ReadRaw(&r);
+uint32_t StepLocked(const TunaSSRaw& r, V3& rot, V3& accOut, V3& fsAcc) {
     const uint32_t pressed = r.buttons & ~g.prevRaw;
     g.prevRaw = r.buttons;
     const float rx = Dz(r.rx) * g.invX, ry = Dz(r.ry) * g.invY;
@@ -323,6 +324,13 @@ uint32_t StepLocked(V3& rot, V3& accOut, V3& fsAcc) {
     if (r.buttons & kTunaSSDown) hold |= kWDown;
     if (r.buttons & kTunaSSLeft) hold |= kWLeft;
     if (r.buttons & kTunaSSRight) hold |= kWRight;
+
+    // El gesto dura varias muestras. No reenviar la misma pulsación como
+    // A o cruceta al segundo cuadro, ni al soltar R2 antes que el botón.
+    constexpr uint32_t actionMask = kWUp | kWDown | kWLeft | kWRight | kWA;
+    g.consumed &= hold;
+    if (g.modo == Espada::Botones && rt) g.consumed |= hold & actionMask;
+    hold &= ~g.consumed;
 
     const float yawPrev = g.yaw, pitchPrev = g.pitch;
     if (g.sw.len == 0) {
@@ -351,7 +359,6 @@ uint32_t StepLocked(V3& rot, V3& accOut, V3& fsAcc) {
         } else {
             AimLocked(rx, ry);
             if (rt) {
-                hold &= ~(kWUp | kWDown | kWLeft | kWRight | kWA);
                 if (pressed & kTunaSSUp) Slash(0, 1);
                 else if (pressed & kTunaSSDown) Slash(0, -1);
                 else if (pressed & kTunaSSLeft) Slash(-1, 0);
@@ -468,9 +475,7 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
     uint32_t cb = 0;
     int32_t code = 0;
     bool deliver = false;
-    uint32_t hold;
-    V3 rot{}, acc{}, fsAcc{};
-    float lx, ly;
+    const bool sample = samples != 0 && count > 0 && count <= 0x7FFFFFFFu;
     {
         std::lock_guard<std::mutex> lock(g.mu);
         InitLocked();
@@ -481,15 +486,17 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
             std::fprintf(stderr, "[tuna-ss] MotionPlus + Nunchuk configurados\n");
         }
         cb = g.controlCb[0];
-        hold = StepLocked(rot, acc, fsAcc);
-        TunaSSRaw r{};
-        TunaSS_ReadRaw(&r);
-        lx = r.lx; ly = r.ly;
-        if (samples != 0 && count > 0) WriteSampleLocked(samples, hold, rot, acc, fsAcc, lx, ly);
+        if (sample) {
+            TunaSSRaw r{};
+            TunaSS_ReadRaw(&r);
+            V3 rot{}, acc{}, fsAcc{};
+            const uint32_t hold = StepLocked(r, rot, acc, fsAcc);
+            WriteSampleLocked(samples, hold, rot, acc, fsAcc, r.lx, r.ly);
+        }
     }
     if (deliver) DeliverMpls(ctx, cb, 0, code);
     if (errPtr) Memory::Write32(errPtr, static_cast<uint32_t>(kErrOk));
-    return (samples != 0 && count > 0) ? 1 : 0;
+    return sample ? 1 : 0;
 }
 } // namespace
 """

@@ -13,28 +13,44 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path $Ports)) { throw "No existe $Ports (¿está encendida la consola con Samba, o conectada la microSD?)" }
 $dst = Join-Path $Ports "tunaskyward"
-New-Item -ItemType Directory -Force $dst | Out-Null
-
-Write-Host "Lanzador..."
-Copy-Item "$root\packaging\portmaster\Skyward Sword.sh" $Ports -Force
-Copy-Item -Recurse -Force "$root\packaging\portmaster\tunaskyward\*" $dst
-
 $build = Join-Path $TunaKart "build-skyward-aarch64"
 $bin = Join-Path $build "tunaskyward"
-if (Test-Path $bin) {
-  Write-Host "Juego: tunaskyward ($([math]::Round((Get-Item $bin).Length/1MB,1)) MB)"
-  Copy-Item $bin "$dst\tunaskyward" -Force
-  foreach ($f in "dsp_coef.bin", "cacert.pem") {
-    if (Test-Path "$build\$f") { Copy-Item "$build\$f" $dst -Force } else { Write-Host "AVISO: falta $build\$f" }
+if (-not (Test-Path -LiteralPath $bin -PathType Leaf) -or (Get-Item -LiteralPath $bin).Length -eq 0) {
+  throw "Falta el ejecutable $bin. Compila con wsl bash scripts/compilar_aarch64.sh"
+}
+function Test-SkywardData([string]$Path) {
+  foreach ($file in "sys\boot.bin", "sys\fst.bin", "sys\main.dol", "files\rels.arc") {
+    $item = Join-Path $Path $file
+    if (-not (Test-Path -LiteralPath $item -PathType Leaf) -or (Get-Item -LiteralPath $item).Length -eq 0) {
+      throw "Falta o está vacío $item. Indica la carpeta DATA con -Datos."
+    }
   }
-  if (Test-Path "$build\wii_bootstrap") { Copy-Item -Recurse -Force "$build\wii_bootstrap" $dst }
-} else { Write-Host "AVISO: no hay $bin (compila con: wsl bash scripts/compilar_aarch64.sh)" }
+  $stream = [IO.File]::OpenRead((Get-Item -LiteralPath "$Path\sys\boot.bin").FullName)
+  try {
+    $bytes = New-Object byte[] 6
+    if ($stream.Read($bytes, 0, 6) -ne 6 -or [Text.Encoding]::ASCII.GetString($bytes) -cne "SOUP01") {
+      throw "Este ejecutable necesita el disco europeo SOUP01."
+    }
+  } finally { $stream.Dispose() }
+}
 
+if ($Datos) { Test-SkywardData $Datos } else { Test-SkywardData "$dst\data" }
+New-Item -ItemType Directory -Force $dst | Out-Null
 if ($Datos) {
-  if (-not (Test-Path "$Datos\sys\fst.bin")) { throw "En $Datos no está sys\fst.bin (extrae el disco completo con Dolphin)" }
   Write-Host "Disco -> $dst\data (por Wi-Fi tarda bastante; con la microSD en la PC es más rápido)..."
   robocopy $Datos "$dst\data" /E /Z /COPY:D /NODCOPY /R:3 /W:5 /NFL /NDL | Out-Host
+  if ($LASTEXITCODE -ge 8) { throw "Robocopy falló con código $LASTEXITCODE. La copia está incompleta." }
+  Test-SkywardData "$dst\data"
 }
+
+Copy-Item -Recurse -Force "$root\packaging\portmaster\tunaskyward\*" $dst
+Write-Host "Juego: tunaskyward ($([math]::Round((Get-Item $bin).Length/1MB,1)) MB)"
+Copy-Item $bin "$dst\tunaskyward" -Force
+foreach ($f in "dsp_coef.bin", "cacert.pem") {
+  if (Test-Path "$build\$f") { Copy-Item "$build\$f" $dst -Force } else { Write-Warning "Falta $build\$f" }
+}
+if (Test-Path "$build\wii_bootstrap") { Copy-Item -Recurse -Force "$build\wii_bootstrap" $dst }
+Copy-Item "$root\packaging\portmaster\Skyward Sword.sh" $Ports -Force
 
 Write-Host "`nListo. Contenido de ${dst}:"
 Get-ChildItem $dst | Select-Object Name, Length | Format-Table -AutoSize

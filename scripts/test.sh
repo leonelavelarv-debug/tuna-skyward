@@ -3,8 +3,9 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-python3 skyward.py --help > /dev/null && echo "OK   skyward.py arranca"
-python3 tests/test_skyward.py
+python3 skyward.py --help > /dev/null
+echo "OK   skyward.py arranca"
+python3 -m unittest discover -s tests
 if [ -d third_party/ss/config/SOUE01 ]; then
   python3 tools/ss_inventario.py third_party/ss/config/SOUE01 --md /tmp/ss_inventario.md
   diff -q /tmp/ss_inventario.md docs/informes/ss_inventario.md > /dev/null \

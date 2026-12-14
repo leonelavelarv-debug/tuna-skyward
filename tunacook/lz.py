@@ -50,12 +50,19 @@ def decompress(src: bytes) -> bytes:
         for bit in range(7, -1, -1):
             if dp >= size:
                 break
+            if sp >= n:
+                raise ValueError("LZ truncado")
             if not flags & (1 << bit):
                 dst[dp] = src[sp]
                 dp += 1
                 sp += 1
                 continue
             b0 = src[sp]
+            needed = 2
+            if kind == 0x11 and b0 < 0x20:
+                needed = 3 if b0 < 0x10 else 4
+            if sp + needed > n:
+                raise ValueError("LZ truncado")
             if kind == 0x10:
                 b1 = src[sp + 1]
                 sp += 2

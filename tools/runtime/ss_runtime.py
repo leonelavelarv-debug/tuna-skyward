@@ -306,13 +306,40 @@ GX_ALPHA_EDITS = (
     ("uniform int u_mode;\nin vec2 v_uv;",
      "uniform int u_mode;\nuniform int u_alpha_one;  // tuna-skyward: EFB en RGB8_Z24, el alfa se lee como 1\n"
      "in vec2 v_uv;", "uniform del shader de copias"),
+    # Z24 del EFB: extraer los tres bytes antes de seleccionar el canal de destino.
+    # El sampler de baja precisión y fract(z * 65536) perdían los bits bajos.
+    ("layout(binding = 1) uniform sampler2D s_depth;",
+     "layout(binding = 1) uniform highp sampler2D s_depth;\n"
+     "uniform int u_depth_copy;", "precisión de profundidad"),
     ("    vec4 c = texture(s_color, v_uv);\n",
-     "    vec4 c = texture(s_color, v_uv);\n    if (u_alpha_one != 0) c.a = 1.0;\n", "alfa de las copias"),
+     """    vec4 c;
+    if (u_depth_copy != 0) {
+        highp uint z = uint(round(clamp(texture(s_depth, v_uv).r, 0.0, 1.0) * 16777215.0));
+        c = vec4(float(z >> 16), float((z >> 8) & 255u), float(z & 255u), 255.0) / 255.0;
+    } else {
+        c = texture(s_color, v_uv);
+        if (u_alpha_one != 0) c.a = 1.0;
+    }
+""", "alfa y profundidad de las copias"),
+    ("""    else {                                               // Z copies
+        float z = texture(s_depth, v_uv).r;
+        o = vec4(z, fract(z * 256.0), fract(z * 65536.0), z);
+    }
+""", "    else o = c;\n", "quitar la aproximación Z"),
+    ("""        if (zcopy) {
+            mode = 11;
+        } else {
+            switch (fmt) {""",
+     """        {
+            if (zcopy) intensity = false;
+            switch (fmt) {""", "selección de canal Z"),
     ("    copyModeLoc = glGetUniformLocation(copyProgram, \"u_mode\");\n",
      "    copyModeLoc = glGetUniformLocation(copyProgram, \"u_mode\");\n"
+     "    copyDepthLoc = glGetUniformLocation(copyProgram, \"u_depth_copy\");\n"
      "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n", "ubicación del uniform"),
     ("        glUniform1i(copyModeLoc, mode);\n",
      "        glUniform1i(copyModeLoc, mode);\n"
+     "        glUniform1i(copyDepthLoc, zcopy ? 1 : 0);\n"
      "        glUniform1i(sTunaSSAlphaOneLoc, (!zcopy && (it.copyPixFmt & 7) != 1) ? 1 : 0);  // tuna-skyward\n",
      "formato del EFB al copiar"),
     ("                it.dstRGB = dstF[(cm >> 5) & 7];\n                it.eq = GL_FUNC_ADD;\n            }\n",
@@ -338,6 +365,19 @@ GX_ALPHA_EDITS = (
      "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n"
      "    port_log(\"tuna-skyward: EFB sin alfa (RGB8_Z24) = alfa 1 en copias y mezcla (uniform %d)\", (int)sTunaSSAlphaOneLoc);\n",
      "línea de arranque"),
+    # Al conservar el EFB un cuadro puede empezar leyendo la Z del anterior.
+    ("    // Tuna: el EFB conserva su contenido entre cuadros, como en la consola\n",
+     "    bool preserveEfbDepth = false;\n"
+     "    // Tuna: el EFB conserva su contenido entre cuadros, como en la consola\n", "estado de conservación"),
+    ("        if (!keepEfb || initedFbo != efb.fbo) {\n",
+     "        preserveEfbDepth = keepEfb != 0;\n"
+     "        if (!keepEfb || initedFbo != efb.fbo) {\n"
+     "            sTunaSSEfbPf = -1;  // el EFB nuevo no hereda formato\n", "reinicio del formato"),
+    ("    glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo);\n    glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);\n",
+     "    glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo);\n"
+     "    // tuna-skyward: con KEEP_EFB solo se descarta el stencil.\n"
+     "    if (preserveEfbDepth) glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, depthOnly + 1);\n"
+     "    else glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);\n", "conservar profundidad entre cuadros"),
     # Reinterpretación del EFB al cambiar de formato (como la Wii y Dolphin): con RGB8_Z24
     # los 24 bits son R8 G8 B8; con RGBA6_Z24 los mismos bits se leen como R6 G6 B6 A6.
     # El DOF de Skyward Sword dibuja en RGB8 y cambia a RGBA6 para sacar la máscara del
@@ -466,7 +506,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
     _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
-    return "copia propia en tuna_gx/: alfa 1 sin RGBA6_Z24 y reinterpretación RGB8 <-> RGBA6"
+    return "copia propia en tuna_gx/: alfa 1 en RGB8, RGB8 <-> RGBA6 y copias Z24 por canal"
 
 
 # En la consola (KNULLI) ports/ está en exFAT/FAT: no hay enlaces duros y link() falla,
@@ -891,11 +931,13 @@ namespace {{
     std::string out;
     if (addr < 0x80000000u) return out;
     for (uint32_t i = 0; i < 256; ++i) {{
-        const char c = static_cast<char>(*Memory::GetPointer(addr + i, 1));
-        if (c == 0) break;
+        const auto* ptr = Memory::GetPointer(addr + i, 1);
+        if (!ptr) return {{}};
+        const char c = static_cast<char>(*ptr);
+        if (c == 0) return out;
         out.push_back(c);
     }}
-    return out;
+    return {{}};  // cadena sin terminador
 }}
 }} // namespace
 
@@ -931,6 +973,7 @@ RELS_CPP = r"""
 #include <filesystem>
 #include <fstream>
 #include <system_error>
+#include <unistd.h>
 
 const std::filesystem::path& GetNandBasePath();
 extern "C" const char* DVDResolveHostPathForTest(const char* dvdPath);
@@ -942,32 +985,59 @@ namespace {
         std::fprintf(stderr, "[tuna-ss] %s no está en el disco\n", disc.c_str());
         return false;
     }
-    const std::filesystem::path src(resolved);
-    std::filesystem::path dst = GetNandBasePath();
-    size_t cursor = 0;
-    while (cursor < nand.size()) {
-        const size_t slash = nand.find('/', cursor);
-        const size_t end = slash == std::string::npos ? nand.size() : slash;
-        if (end > cursor) dst /= nand.substr(cursor, end - cursor);
-        cursor = end + 1;
-    }
+    namespace fs = std::filesystem;
+    const fs::path src(resolved);
+    const auto relative = fs::path(nand).relative_path();
+    if (relative.empty() || !relative.has_filename()) return false;
     std::error_code ec;
-    std::filesystem::create_directories(dst.parent_path(), ec);
-    std::filesystem::remove(std::filesystem::path(dst.string() + ".nandsafe.tmp"), ec);
+    fs::path dst = GetNandBasePath();
+    if (dst.empty()) return false;
+    for (const auto& part : relative) {
+        if (part == ".." || part == ".") return false;
+        dst /= part;
+        if (fs::is_symlink(dst, ec) || (ec && ec != std::errc::no_such_file_or_directory)) return false;
+    }
+    const auto size = fs::file_size(src, ec);
+    if (ec || !size || !fs::is_regular_file(src, ec)) {
+        std::fprintf(stderr, "[tuna-ss] origen ausente o vacío: %s\n", disc.c_str());
+        return false;
+    }
+    fs::create_directories(dst.parent_path(), ec);
+    if (ec) return false;
+    // Crear el temporal junto al destino: solo publicar tras copiar, cerrar
+    // y comprobar el tamaño. Una interrupción conserva la copia anterior.
+    std::string tmp = dst.string() + ".tuna-XXXXXX";
+    const int fd = ::mkstemp(tmp.data());
+    if (fd < 0) {
+        std::fprintf(stderr, "[tuna-ss] no puedo crear el temporal de %s\n", nand.c_str());
+        return false;
+    }
     std::ifstream in(src, std::ios::binary);
-    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
-    if (!in || !out) {
-        std::fprintf(stderr, "[tuna-ss] no puedo copiar %s a la NAND (%s)\n", disc.c_str(), dst.string().c_str());
+    std::FILE* out = ::fdopen(fd, "wb");
+    if (!out) ::close(fd);
+    bool ok = in && out;
+    std::string buf(65536, '\0');
+    for (uintmax_t remaining = size; ok && remaining; ) {
+        const auto n = remaining > buf.size() ? buf.size() : static_cast<size_t>(remaining);
+        ok = in.read(buf.data(), n) && std::fwrite(buf.data(), 1, n, out) == n;
+        remaining -= n;
+    }
+    const char zeros[32]{};
+    const auto pad = (32 - size % 32) % 32;
+    if (ok && pad) ok = std::fwrite(zeros, 1, pad, out) == pad;
+    if (out && std::fclose(out) != 0) ok = false;
+    if (ok && fs::file_size(tmp, ec) == size + pad && !ec) {
+        fs::rename(tmp, dst, ec);
+        ok = !ec;
+    } else {
+        ok = false;
+    }
+    if (!ok) {
+        fs::remove(tmp, ec);
+        std::fprintf(stderr, "[tuna-ss] falló la copia de %s a %s\n", disc.c_str(), nand.c_str());
         return false;
     }
-    out << in.rdbuf();
-    const auto size = static_cast<uint64_t>(out.tellp());
-    for (uint64_t k = size; k % 0x20 != 0; ++k) out.put(0);
-    out.close();
-    if (!out) {
-        std::fprintf(stderr, "[tuna-ss] falló la escritura de %s\n", dst.string().c_str());
-        return false;
-    }
+    fs::remove(dst.string() + ".nandsafe.tmp", ec);
     std::fprintf(stderr, "[tuna-ss] %s -> NAND %s (%llu KB) de una vez\n", disc.c_str(), nand.c_str(),
                  static_cast<unsigned long long>(size / 1024));
     return true;
@@ -1086,7 +1156,10 @@ def main(argv=None):
     ap.add_argument("--mkw-symbols", required=True, help="third_party/mkw/config/RMCP01/symbols.txt")
     ap.add_argument("--slots", required=True, help="rel_slots.json de rel_prelink.py")
     ap.add_argument("--juego", default="SOUP01")
+    ap.add_argument("--estricto", action="store_true", help="no publicar una copia con parches esenciales pendientes")
     a = ap.parse_args(argv)
+    if not re.fullmatch(r"SOU[PEJ]01", a.juego):
+        ap.error("identificador de disco no válido: %s" % a.juego)
     pid = "skyward-%s" % a.juego.lower()
     src_rt = os.path.join(a.workspace, "runtime")
     final_rt = os.path.join(a.workspace, "runtime-%s" % pid)
@@ -1141,6 +1214,13 @@ def main(argv=None):
     gxalpha = patch_tuna_gx_alpha(dst_rt, a.workspace)
     nandpub = patch_nand_publish(dst_rt)
     cryptopp = patch_cryptopp_list(dst_rt)
+    if a.estricto:
+        required = {"entrada": entry, "IOS": ios, "MEM2": gxm2, "Tuna GX": gxalpha,
+                    "NANDMove": nmove, "NAND": nandpub, "Crypto++": cryptopp}
+        failed = [f"{k}: {v}" for k, v in required.items()
+                  if v.startswith(("NO aplicado", "**no aplicado**", "sin cambiar"))]
+        if failed:
+            raise SystemExit("Runtime anterior intacto. Parches pendientes:\n" + "\n".join(failed))
     pad = ss_input.patch_pad(dst_rt)
     inherited = turn_off(root, set(ss_addresses(a.symbols, set(ss_input.REPLACES)).values()))
     taken = taken_addresses(root)
@@ -1150,6 +1230,8 @@ def main(argv=None):
         raise SystemExit("tuna_rel choca con sustituciones que ya existen: %s" % clash)
     ss_hle = write_ss_hle(dst_rt, a.symbols, a.juego, pid, taken)
     if not any(n in ("tryLaunchMovie__4MplsFv", "SCGetMplsMoviePlay") and v[:1].isdigit() for n, v in ss_hle):
+        if a.estricto:
+            raise SystemExit("Falta la sustitución de arranque de MotionPlus. Runtime anterior intacto.")
         print("AVISO: ni Mpls::tryLaunchMovie ni SCGetMplsMoviePlay tienen sustitución: el arranque "
               "se colgará en OSExecl (video de MotionPlus)")
     pending = [g for g in gaddrs if not hle_remap.MKW_ONLY.search(g["file"]) and g.get("clase") != "único"]

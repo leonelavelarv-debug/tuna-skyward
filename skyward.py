@@ -21,12 +21,13 @@ from tunacook.pak import KIND_NAME, PakReader  # noqa: E402
 def cmd_cook(a):
     work = a.work or os.path.join(tempfile.gettempdir(), "tuna-work")
     os.makedirs(work, exist_ok=True)
-    root = disc.extract(a.disc, work, a.dolphin_tool)
-    gid = a.game_id or disc.game_id(root)
-    out = a.output or cook.find_recipe(gid).get("pak_name", "game.pak")
-    only = a.only.split(",") if a.only else None
-    cook.cook(root, out, gid, a.profile, a.jobs, stub=not a.no_stub,
-              movies=not a.no_movies, only=only)
+    with tempfile.TemporaryDirectory(prefix="cook-", dir=work) as staging:
+        root = disc.extract(a.disc, staging, a.dolphin_tool)
+        gid = a.game_id or disc.game_id(root)
+        out = a.output or cook.find_recipe(gid).get("pak_name", "game.pak")
+        only = a.only.split(",") if a.only else None
+        cook.cook(root, out, gid, a.profile, a.jobs, stub=not a.no_stub,
+                  movies=not a.no_movies, only=only)
 
 
 def cmd_info(a):

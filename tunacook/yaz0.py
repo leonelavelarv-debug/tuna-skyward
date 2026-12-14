@@ -15,30 +15,43 @@ def decompress(src: bytes) -> bytes:
     if not is_yaz0(src):
         raise ValueError("no es Yaz0")
     size = struct.unpack_from(">I", src, 4)[0]
+    # Una referencia larga genera como máximo 273 bytes por tres de entrada.
+    if size > (len(src) - 16) * 91:
+        raise ValueError("Yaz0 truncado")
     dst = bytearray(size)
     sp, dp = 16, 0
     n = len(src)
-    while dp < size and sp < n:
+    while dp < size:
+        if sp >= n:
+            raise ValueError("Yaz0 truncado")
         code = src[sp]
         sp += 1
         for bit in range(7, -1, -1):
             if dp >= size:
                 break
+            if sp >= n:
+                raise ValueError("Yaz0 truncado")
             if code & (1 << bit):
                 dst[dp] = src[sp]
                 dp += 1
                 sp += 1
             else:
+                if sp + 2 > n:
+                    raise ValueError("Yaz0 truncado")
                 b1, b2 = src[sp], src[sp + 1]
                 sp += 2
                 dist = ((b1 & 0x0F) << 8 | b2) + 1
                 cnt = b1 >> 4
                 if cnt == 0:
+                    if sp >= n:
+                        raise ValueError("Yaz0 truncado")
                     cnt = src[sp] + 0x12
                     sp += 1
                 else:
                     cnt += 2
                 start = dp - dist
+                if start < 0 or cnt > size - dp:
+                    raise ValueError("Yaz0: referencia fuera de la salida")
                 if dist >= cnt:
                     dst[dp:dp + cnt] = dst[start:start + cnt]
                     dp += cnt

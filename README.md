@@ -33,6 +33,44 @@ lleva sus símbolos a tu disco europeo.
 | 3.5 | Capturas de depuración de la consola (R3 con `TUNA_DEBUG=1`) en `tunaskyward/Capturas`, no en `/tmp` | 0.7.5 |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
+## Actualizar desde 0.7.5
+
+Si ya tienes la traducción, los símbolos y el manifiesto de SOUP01, ejecuta
+en WSL desde la raíz de este repositorio, con la misma variable `WS` que usaste
+para compilar. No borres el volumen de Docker ni `UserData`.
+
+```bash
+bash scripts/test.sh
+bash scripts/preparar_runtime.sh
+bash scripts/compilar_aarch64.sh
+```
+
+La preparación comprueba los parches esenciales antes de sincronizar la copia
+privada del runtime. Si cambia el código de Tuna Kart y un parche deja de
+encajar, revisa el error antes de compilar. La prueba gráfica opcional
+`bash scripts/test_gles.sh` usa los shaders de la copia generada y necesita
+C++20, Mesa y los encabezados EGL/GLES 3.2. Se probó con Tuna Kart `72ba4d8`.
+
+Para actualizar una consola que ya tiene `data/`, ejecuta en PowerShell
+`powershell -ExecutionPolicy Bypass -File scripts\desplegar_knulli.ps1`.
+Actualiza también el lanzador y `tunaskyward/configurar.sh`. Al iniciar se
+ajusta `[paths].dvd_root` a la ubicación actual del disco. Los demás ajustes
+y las partidas se conservan.
+
+### Comprobación en la RG35XX H
+
+1. Arranca dos veces con el disco europeo extraído. Verifica que carga la
+   misma partida y que `launcher.log` no registra fallos de la NAND.
+2. En una escena con desenfoque, compara el recuadro y el rendimiento con
+   la compilación anterior. La copia Z24 ahora separa los canales y conserva
+   la profundidad entre cuadros con `TUNA_KEEP_EFB=1` (predeterminado).
+   Esto puede aumentar el tráfico de memoria en la Mali. La prueba de Mesa
+   no confirma el resultado visual en la consola.
+3. Con `TUNA_SS_ESPADA=botones`, mantén R2 + A, suelta R2 y después A.
+   Comprueba que A no activa otra acción hasta pulsarlo de nuevo.
+4. Mantén Select + Start 1,5 s. Confirma que vuelves a KNULLI y que el
+   código de salida queda al final de `launcher.log`.
+
 ## PC (WSL)
 
 ```bash
@@ -40,14 +78,26 @@ cd /mnt/c/tuna-skyward
 bash scripts/setup_wsl.sh          # una vez
 bash scripts/fetch_sources.sh      # zeldaret/ss en third_party/ss
 bash scripts/test.sh
-D=/mnt/c/juegos/SOUP01                 # tu disco europeo extraído (sys/ y files/)
+D=/mnt/c/juegos/SOUP01/DATA            # tu disco europeo extraído (sys/ y files/)
 python3 tools/ss_puerto_simbolos.py --dol $D/sys/main.dol --rels $D/files/rels.arc \
     --ss-config third_party/ss/config/SOUE01 -o config/SOUP01
 cat config/SOUP01/PUERTO.md
 python3 tools/ss_inventario.py config/SOUP01 --json config/SOUP01/ss_hle_SOUP01.json
 python3 tools/rel_prelink.py --dol $D/sys/main.dol --rels $D/files/rels.arc \
-    --ss-config config/SOUP01 -o $D/tuna
+    --ss-config config/SOUP01 -o /mnt/c/juegos/SOUP01/tuna
 python3 skyward.py cook $D -o skyward.pak
+```
+
+El paquete del cocinador es independiente del arranque actual, que lee el
+disco extraído. Para la primera compilación también necesitas la copia
+preparada de WiiCompiled de Tuna Kart, su entorno de compilación y tu
+disco de Mario Kart Wii para calcular las referencias. Una vez preparados,
+sigue este orden en WSL.
+
+```bash
+bash scripts/hle_inventario.sh
+bash scripts/preparar_runtime.sh
+bash scripts/compilar.sh
 ```
 
 ## Consola (RG35XX H, KNULLI)

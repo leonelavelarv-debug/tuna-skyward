@@ -19,5 +19,5 @@ for f in "$CFG/symbols.txt" "$CFG/xref.json" "$PRE/rel_slots.json"; do
 done
 python3 "$ROOT/tools/runtime/ss_runtime.py" --workspace "$WS" --symbols "$CFG/symbols.txt" \
   --xref "$CFG/xref.json" --mkw-symbols "$ROOT/third_party/mkw/config/RMCP01/symbols.txt" \
-  --slots "$PRE/rel_slots.json" --juego "$JUEGO"
+  --slots "$PRE/rel_slots.json" --juego "$JUEGO" --estricto
 echo "== siguiente: bash scripts/compilar.sh (vuelve a traducir: cambiaron las sustituciones)"

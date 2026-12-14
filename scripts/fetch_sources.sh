@@ -12,9 +12,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 fetch() {  # nombre url commit carpeta mínimo_de_symbols.txt
   local dir="$ROOT/third_party/$1"
-  if [ -d "$dir" ] && [ ! -f "$dir/.tuna-sparse" ]; then
-    echo "borrando un third_party/$1 a medias de una descarga anterior"
-    rm -rf "$dir"
+  if [ -L "$dir" ] || { [ -d "$dir" ] && [ ! -f "$dir/.tuna-sparse" ] && [ -n "$(ls -A "$dir")" ]; }; then
+    echo "$dir ya existe y no está gestionado por este script. Se conserva intacto." >&2
+    exit 1
   fi
   mkdir -p "$dir"
   (
@@ -28,7 +28,7 @@ fetch() {  # nombre url commit carpeta mínimo_de_symbols.txt
       touch .tuna-sparse
     fi
     git fetch -q --depth 1 origin "$3"
-    git checkout -q -f FETCH_HEAD
+    git checkout -q --detach FETCH_HEAD
     n=$(find "$4" -name symbols.txt | wc -l)
     echo "$1 en $(git rev-parse --short HEAD): $4 con $n symbols.txt (mínimo $5)"
     [ "$n" -ge "$5" ]

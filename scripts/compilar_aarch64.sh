@@ -28,13 +28,13 @@ GEN="generated-$PID"
 SALIDA=build-skyward-aarch64
 command -v docker >/dev/null || { echo "falta Docker (Docker Desktop con integración WSL, como para Tuna Kart)"; exit 1; }
 [ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
+GXDIR="$WS/$RT/tuna_gx"
+[ -f "$GXDIR/CMakeLists.txt" ] && grep -q 'uniform int u_depth_copy;' "$GXDIR/src/gl_renderer.cpp" \
+  || { echo "Falta la copia de Tuna GX con el parche Z24. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 [ -f "$WS/$GEN/build_shards/shards.cmake" ] || { echo "falta el manifiesto de compilación: corre scripts/compilar.sh en la PC"; exit 1; }
 [ -f "$WS/$GEN/RuntimeConfig.h" ] || { echo "falta $GEN/RuntimeConfig.h: corre scripts/compilar.sh"; exit 1; }
 grep -q "$GEN/RuntimeConfig.h" "$WS/$RT/game/runtime_config_values.cpp" \
   || { echo "$RT aún incluye el RuntimeConfig.h de MKW: corre scripts/preparar_runtime.sh"; exit 1; }
-# El tuna_gx propio (alfa de RGB8_Z24) si preparar_runtime lo dejó; si no, el de Tuna Kart.
-GXDIR="$WS/$RT/tuna_gx"
-[ -f "$GXDIR/CMakeLists.txt" ] || GXDIR="$WS/tuna_gx"
 echo "== tuna_gx: $GXDIR"
 
 IMG=tuna-kart-build-arm64   # la misma imagen que Tuna Kart y Tuna Galaxy 2
@@ -85,7 +85,8 @@ docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -w "$WS
     grep -m 15 -E "error:|undefined reference|FAILED" /build/build.log || tail -20 /build/build.log
     exit $rc
   fi
-  BIN=$(find /build -maxdepth 2 -type f -name WiiCompiled | head -1)
+  BIN=$(find /build -maxdepth 2 -type f -name WiiCompiled -print -quit)
+  [ -s "$BIN" ] || { echo "La compilación no produjo WiiCompiled"; exit 1; }
   D=$(dirname "$BIN")
   cp "$BIN" "$O/tunaskyward"   # con símbolos: los informes de cierre los usan
   for f in dsp_coef.bin cacert.pem; do [ -f "$D/$f" ] && cp "$D/$f" "$O/"; done

@@ -20,6 +20,9 @@ PROJECT="$WS/projects/$PID/recomp.yml"
 BUILD="${BUILD_DIR:-$(cd "$WS/../.." && pwd)/build-skyward-$(uname -m)}"
 JOBS="${JOBS:-$(nproc)}"
 [ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
+GXDIR="$WS/$RT/tuna_gx"
+[ -f "$GXDIR/CMakeLists.txt" ] && grep -q 'uniform int u_depth_copy;' "$GXDIR/src/gl_renderer.cpp" \
+  || { echo "Falta la copia de Tuna GX con el parche Z24. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 if [ "${1:-}" != "--sin-traducir" ]; then
   JUEGO="$JUEGO" WS="$WS" ESTRICTO=1 bash "$ROOT/scripts/traducir.sh"
 fi
@@ -52,6 +55,7 @@ if [ $rc -ne 0 ]; then
   grep -m 15 -E "error:|undefined reference|FAILED" "$BUILD/build.log" || tail -20 "$BUILD/build.log"
   exit $rc
 fi
-BIN=$(find "$BUILD" -maxdepth 2 -type f -name WiiCompiled | head -1)
+BIN=$(find "$BUILD" -maxdepth 2 -type f -name WiiCompiled -print -quit)
+[ -s "$BIN" ] || { echo "La compilación no produjo WiiCompiled"; exit 1; }
 echo "== listo: $BIN"
 echo "   para probar: bash scripts/arrancar.sh"

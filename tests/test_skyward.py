@@ -675,6 +675,10 @@ class Skyward(unittest.TestCase):
             self.assertIn("(it.copyPixFmt & 7) != 1", new)
             self.assertIn("tuna-skyward: EFB sin alfa (RGB8_Z24)", new)
             self.assertIn("pf %u", new)
+            self.assertIn("uniform highp sampler2D s_depth", new)
+            self.assertIn("glUniform1i(copyDepthLoc, zcopy ? 1 : 0)", new)
+            self.assertNotIn("mode = 11;", new)
+            self.assertIn("if (preserveEfbDepth)", new)
             self.assertEqual(read_text(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp")), gl)  # el de Tuna Kart no se toca
             self.assertIn('"${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH', read_text(os.path.join(rt, "cmake", "TunaGx.cmake")))
             # con otra forma no se aplica nada
@@ -777,9 +781,18 @@ class Skyward(unittest.TestCase):
                                {"nombre": "d_a_aNP", "id": 3, "prolog": "81800100", "epilog": "0",
                                 "unresolved": "0", "secciones": [
                                     {"indice": 1, "dir": "81800100", "tam": 64, "tipo": "codigo"}]}]}, fh)
-            ss_runtime.main(["--workspace", ws, "--symbols", sym, "--xref", xref, "--mkw-symbols", mkw,
-                             "--slots", slots])
+            args = ["--workspace", ws, "--symbols", sym, "--xref", xref, "--mkw-symbols", mkw,
+                    "--slots", slots]
             out = os.path.join(ws, "runtime-skyward-soup01")
+            # El fixture mínimo no tiene GX, NAND ni Crypto++. La preparación real
+            # debe parar antes de sincronizar y conservar la copia anterior.
+            os.makedirs(out)
+            with open(os.path.join(out, "prueba"), "w") as fh:
+                fh.write("anterior")
+            with self.assertRaisesRegex(SystemExit, "Parches pendientes"):
+                ss_runtime.main(args + ["--estricto"])
+            self.assertEqual(read_text(os.path.join(out, "prueba")), "anterior")
+            ss_runtime.main(args)
             thr = read_text(os.path.join(out, "src/hle/os/os_thread.cpp"))
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80350000, OSCreateThread_HLE_801a9e84", thr)
             self.assertIn("MKW_GADDR(80571234)", thr)

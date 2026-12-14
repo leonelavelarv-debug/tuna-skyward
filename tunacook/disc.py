@@ -48,9 +48,9 @@ def extract(disc, workdir, tool=None):
         raise RuntimeError("DolphinTool no encontrado. Instala Dolphin o usa --dolphin-tool RUTA, "
                            "o extrae el disco tú mismo y pasa la carpeta.")
     out = os.path.join(workdir, "disc")
-    if not find_root(out):
-        os.makedirs(out, exist_ok=True)
-        subprocess.run([tool, "extract", "-i", disc, "-o", out], check=True)
+    # Cada extracción debe empezar vacía, aunque una anterior se haya interrumpido.
+    os.makedirs(out, exist_ok=False)
+    subprocess.run([tool, "extract", "-i", disc, "-o", out], check=True)
     root = find_root(out)
     if not root:
         raise RuntimeError("DolphinTool terminó pero no hay sys/main.dol en la salida")
