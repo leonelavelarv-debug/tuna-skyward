@@ -13,6 +13,11 @@ struct TranslatedFunctionRegistry { static bool FindByAddressPtr(uint32_t) { ret
 void InvokeIndirectCpu(uint32_t, CpuContext*) {}
 static uint32_t words[256]{};
 struct Memory {
+    static uint8_t* GetPointer(uint32_t a, size_t size) {
+        static uint8_t ram[0x30000]{};
+        const uint32_t off = a - 0x80000000u;
+        return off < sizeof(ram) && size <= sizeof(ram)-off ? ram+off : nullptr;
+    }
     static void Write32(uint32_t addr, uint32_t value) { words[addr / 4] = value; }
     static void Write8(uint32_t, uint8_t) {}
 };
@@ -26,6 +31,8 @@ const std::filesystem::path& GetNandBasePath() {
     return root;
 }
 extern "C" const char* DVDResolveHostPathForTest(const char* path) { return path; }
+
+#include "natural_cases.inc"
 
 int main() {
     setenv("TUNA_SS_ESPADA", "botones", 1);
@@ -45,6 +52,7 @@ int main() {
     ReadImpl(&ctx, 0, 4, 1, 0);
     assert(words[1] == kWA && words[2] == kWA);
 
+    NaturalCases(ctx);
     namespace fs = std::filesystem;
     const fs::path dest = "NAND/tmp/rels.arc";
     std::ofstream("src") << "abc";

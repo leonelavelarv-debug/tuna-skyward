@@ -730,6 +730,8 @@ class Skyward(unittest.TestCase):
                 "src/hle/input/pad.cpp":
                     '#include "tuna_input.h"\nstd::mutex g_padMutex;\n'
                     "// ------------------------------------------------- hilo principal (SDL2) --\n"
+                    "void TunaInput_HandleSdlEvent(const SDL_Event& ev) {\n"
+                    "    if (ev.type == SDL_CONTROLLERDEVICEADDED) {\n    }\n}\n"
                     "void Poll() {\n    for (int port = 0; port < 4; ++port) {\n"
                     "        g_snapshot[port] = s;\n    }\n}\n",
             }
@@ -829,6 +831,8 @@ class Skyward(unittest.TestCase):
                           read_text(os.path.join(out, "src/hle/input/wpad.cpp")))   # la heredada se apaga
             pad = read_text(os.path.join(out, "src/hle/input/pad.cpp"))
             self.assertIn("TunaSS_CaptureRawLocked(pad && SDL_GameControllerGetAttached(pad)", pad)
+            self.assertEqual(pad.count("SSEventLocked(ev);"), 1)
+            self.assertIn("NaturalStep(r, ReadPlayer(ctx->gpr[13])", ss)
             self.assertIn('extern "C" void TunaSS_ReadRaw(TunaSSRaw* out)', pad)
             self.assertTrue(os.path.isfile(os.path.join(out, "include/tuna_ss_input.h")))
             self.assertIn("OSExecl sin dirección confirmada", read_text(os.path.join(out, "PORT.md")))

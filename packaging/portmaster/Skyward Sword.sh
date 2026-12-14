@@ -54,6 +54,7 @@ chmod +x "$BIN" 2>/dev/null
 mkdir -p "$GAMEDIR/cache" && bash "$GAMEDIR/configurar.sh" "$GAMEDIR" "$GAMEDIR/data" \
   || fail_launch "No pude preparar UserData/Config.toml. Revisa el espacio y los permisos de la tarjeta."
 
+export TUNA_SS_ESPADA="${TUNA_SS_ESPADA:-natural}"
 export TUNA_GAMEDIR="$GAMEDIR"
 export TUNA_CACHE="${TUNA_CACHE:-$GAMEDIR/cache}"
 export TUNA_FLIP="${TUNA_FLIP:-0}"

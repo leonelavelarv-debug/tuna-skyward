@@ -73,11 +73,10 @@ mismo dibujo comparten esa instantánea. Los programas para componer
 cuadriláteros de copias del EFB sin prueba Z se preparan antes de usarlos.
 La caché de shaders anterior se regenera por el cambio de clave.
 
-La prueba en Mesa usa entradas sintéticas. Falta confirmar el modo del
-dibujo en la consola, ya que la captura anterior solo incluía el modo
-durante la copia. Con `TUNA_DEBUG=1`, pulsa R3 una vez en el título y
-busca `SS RGB8 tras copia 23` en `launcher.log`. El campo `or8 1` confirma
-que se activó OR. Comprueba el cielo en ambos lados del logotipo y al
+La prueba de la RG35XX H confirmó que el dibujo tras la copia 23 usa
+`or8 1 ztex a fog 4`. Falta verificar visualmente el resultado. Con
+`TUNA_DEBUG=1`, L3 cambia de vista y R3 toma una captura sin enviar esos
+clics al juego. Comprueba el cielo a ambos lados del logotipo y al
 abrir el menú. Para medir los FPS, vuelve a arrancar con la depuración
 desactivada y espera a que se carguen los shaders.
 
@@ -150,6 +149,12 @@ recompilar: `env.ejemplo.txt` → `env.txt`.
 **Salir del juego:** mantén Select + Start 1,5 s (en la PC también cierra la ventana).
 
 El canal 1 es siempre un Wii Remote con MotionPlus y Nunchuk.
+
+El lanzador de la RG35XX H usa **natural** por omisión. El stick derecho cambia entre puntero, rueda y combate. R2 mantiene postura a pie y confirma mientras apuntas. Si el juego sigue en modo menú al caminar, usa → + L1 y regresa al automático con → + A.
+
+Consulta la [guía de controles, atajos y pruebas de SOUP01](docs/CONTROLES.md). La detección aún requiere validación en consola.
+
+### Perfil clásico stick (predeterminado en PC)
 
 | Wii | Mando (RG35XX H / Xbox) | Teclado |
 |---|---|---|

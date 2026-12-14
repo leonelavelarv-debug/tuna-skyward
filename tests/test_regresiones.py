@@ -59,6 +59,16 @@ class Regresiones(unittest.TestCase):
         config = (self.game / "UserData/Config.toml").read_text()
         self.assertIn(f'dvd_root = "{self.data}"', config)
 
+    def test_perfil_portmaster(self):
+        self.preparar_port()
+        self.env.pop("TUNA_SS_ESPADA", None)
+        self.bin.write_text('#!/bin/bash\necho "$TUNA_SS_ESPADA" > perfil\n')
+        for profile in ["natural", "botones", "stick"]:
+            if profile != "natural":
+                (self.game / "env.txt").write_text(f"TUNA_SS_ESPADA={profile}\n")
+            subprocess.run(["bash", self.launcher], env=self.env, check=True)
+            self.assertEqual((self.game / "perfil").read_text().strip(), profile)
+
     def test_region_y_datos_incompletos(self):
         self.preparar_port()
         for name, value in [("sys/boot.bin", b"SOUE01"), ("sys/boot.bin", b""), ("files/rels.arc", b"")]:
@@ -133,3 +143,19 @@ class Regresiones(unittest.TestCase):
         subprocess.run([CXX, "-std=c++20", "-Wall", "-Werror", "-I", self.tmp,
                         ROOT / "tests/runtime_host.cpp", "-o", self.tmp / "test"], check=True)
         subprocess.run([self.tmp / "test"], cwd=self.tmp, check=True, timeout=10)
+
+    @unittest.skipUnless(CXX and sys.platform.startswith("linux"), "se necesita C++20 en Linux")
+    def test_cola_sdl(self):
+        import re
+        code = ss_runtime.ss_input.PAD_CAPTURE + ss_runtime.ss_input.PAD_ACCESSOR
+        keys = sorted(set(re.findall(r"SDL_SCANCODE_[A-Z0-9_]+", code)))
+        (self.tmp / "keys.inc").write_text("enum SDL_Scancode {" + ", ".join(keys) + "};")
+        (self.tmp / "tuna_ss_input.h").write_text(ss_runtime.ss_input.HEADER)
+        (self.tmp / "pad.inc").write_text(code)
+        subprocess.run([CXX, "-std=c++20", "-Wall", "-Werror", "-I", self.tmp,
+                        ROOT / "tests/pad_host.cpp", "-o", self.tmp / "pad"], check=True)
+        for mode in ["stick", "botones", "natural"]:
+            for debug in ["0", "1"]:
+                with self.subTest(mode=mode, debug=debug):
+                    env = dict(os.environ, TUNA_DEBUG=debug, TUNA_SS_ESPADA=mode)
+                    subprocess.run([self.tmp / "pad"], cwd=self.tmp, env=env, check=True, timeout=10)

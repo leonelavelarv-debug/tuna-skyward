@@ -15,13 +15,15 @@ PC o de la consola:
   espadazos (velocidad angular de MotionPlus y aceleración) y el Nunchuk.
 
 Espada (TUNA_SS_ESPADA):
-* "stick" (por omisión): el stick derecho es la dirección del corte; al
+* "natural" (lanzador KNULLI): perfil contextual y gestos de ocho direcciones.
+* "stick" (por omisión sin lanzador): el stick derecho es la dirección del corte; al
   soltarlo se da el golpe. Con R2 (o F) el stick derecho apunta.
 * "botones": el stick derecho siempre apunta; con R2 (o F) apretado, la
   cruceta da el corte en esa dirección y A la estocada.
 """
 import os
 import re
+from pathlib import Path
 
 HEADER = r"""// Generado por tuna-skyward/tools/runtime/ss_input.py: no editar a mano.
 // Instantánea "cruda" del puerto 1 para el Wii Remote virtual de Skyward Sword.
@@ -48,6 +50,7 @@ enum TunaSSRawButton : uint32_t {
 
 struct TunaSSRaw {
     uint32_t buttons;
+    uint32_t ms;  // reloj SDL, solo perfil natural
     float lx, ly;   // stick izquierdo, -1..1, y hacia arriba
     float rx, ry;   // stick derecho
     float lt, rt;   // gatillos 0..1 (V y F en el teclado)
@@ -56,7 +59,7 @@ struct TunaSSRaw {
 extern "C" void TunaSS_ReadRaw(TunaSSRaw* out);
 """
 
-PAD_CAPTURE = r"""
+PAD_CAPTURE = Path(__file__).with_name("ss_pad.inc").read_text(encoding="utf-8") + r"""
 // tuna skyward: instantánea "cruda" del puerto 1 para el Wii Remote virtual
 // (tuna_ss_*.cpp). Se toma en el hilo principal con g_padMutex tomado.
 TunaSSRaw g_ssRaw{};
@@ -69,26 +72,10 @@ float TunaSSAxis(SDL_GameController* pad, SDL_GameControllerAxis axis) {
 void TunaSS_CaptureRawLocked(SDL_GameController* pad) {
     TunaSSRaw r{};
     if (pad != nullptr) {
-        auto held = [pad](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(pad, b) != 0; };
-        const SDL_GameControllerButton south = g_swapAB ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
-        const SDL_GameControllerButton east = g_swapAB ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
-        const SDL_GameControllerButton west = g_swapAB ? SDL_CONTROLLER_BUTTON_Y : SDL_CONTROLLER_BUTTON_X;
-        const SDL_GameControllerButton north = g_swapAB ? SDL_CONTROLLER_BUTTON_X : SDL_CONTROLLER_BUTTON_Y;
-        if (held(south)) r.buttons |= kTunaSSSouth;
-        if (held(east)) r.buttons |= kTunaSSEast;
-        if (held(west)) r.buttons |= kTunaSSWest;
-        if (held(north)) r.buttons |= kTunaSSNorth;
-        if (held(SDL_CONTROLLER_BUTTON_START)) r.buttons |= kTunaSSStart;
-        if (held(SDL_CONTROLLER_BUTTON_BACK)) r.buttons |= kTunaSSBack;
-        if (held(SDL_CONTROLLER_BUTTON_GUIDE)) r.buttons |= kTunaSSGuide;
-        if (held(SDL_CONTROLLER_BUTTON_LEFTSTICK)) r.buttons |= kTunaSSLStick;
-        if (held(SDL_CONTROLLER_BUTTON_RIGHTSTICK)) r.buttons |= kTunaSSRStick;
-        if (held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) r.buttons |= kTunaSSLShoulder;
-        if (held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) r.buttons |= kTunaSSRShoulder;
-        if (held(SDL_CONTROLLER_BUTTON_DPAD_UP)) r.buttons |= kTunaSSUp;
-        if (held(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) r.buttons |= kTunaSSDown;
-        if (held(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) r.buttons |= kTunaSSLeft;
-        if (held(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) r.buttons |= kTunaSSRight;
+        for (int i = 0; i <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++i) {
+            const auto button = static_cast<SDL_GameControllerButton>(i);
+            if (SDL_GameControllerGetButton(pad, button)) r.buttons |= SSPadBit(i);
+        }
         r.lx = TunaSSAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
         r.ly = -TunaSSAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
         r.rx = TunaSSAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
@@ -149,6 +136,7 @@ void TunaSS_CaptureRawLocked(SDL_GameController* pad) {
         }
     }
     g_ssRaw = r;
+    if (SSNaturalPad()) ssInputs.push(r, SDL_GetTicks());
 }
 
 """
@@ -158,7 +146,7 @@ PAD_ACCESSOR = r"""
 extern "C" void TunaSS_ReadRaw(TunaSSRaw* out)
 {
     std::lock_guard<std::mutex> lock(g_padMutex);
-    *out = g_ssRaw;
+    *out = SSNaturalPad() ? ssInputs.read(SDL_GetTicks()) : g_ssRaw;
 }
 """
 
@@ -182,6 +170,12 @@ def patch_pad(dst_rt):
         raise SystemExit("hle/input/pad.cpp cambió: no encuentro g_snapshot[port] = s; ni la sección del hilo "
                          "principal (el Wii Remote virtual necesita la versión de Tuna Kart)")
     text = text.replace('#include "tuna_input.h"', '#include "tuna_input.h"\n#include "tuna_ss_input.h"', 1)
+    if "void TunaInput_HandleSdlEvent(" not in text:
+        raise SystemExit("pad.cpp cambió: falta TunaInput_HandleSdlEvent")
+    anchor = "    if (ev.type == SDL_CONTROLLERDEVICEADDED) {"
+    if text.count(anchor) != 1:
+        raise SystemExit("pad.cpp cambió: no encuentro el punto de entrada de eventos SDL")
+    text = text.replace(anchor, "    SSEventLocked(ev);\n" + anchor)
     text = MAIN_RX.sub(lambda m: PAD_CAPTURE.lstrip("\n") + m.group(0), text, count=1)
     text = SNAP_RX.sub(lambda m: "%sif (port == 0) {\n%s    TunaSS_CaptureRawLocked(pad && SDL_GameControllerGetAttached(pad) "
                        "? pad : nullptr);\n%s}\n%s" % (m.group(1), m.group(1), m.group(1), m.group(0)), text, count=1)
@@ -230,7 +224,7 @@ struct V3 { float x, y, z; };
 void WF(uint32_t a, float f) { uint32_t u; std::memcpy(&u, &f, 4); Memory::Write32(a, u); }
 void WV(uint32_t a, V3 v) { WF(a, v.x); WF(a + 4, v.y); WF(a + 8, v.z); }
 
-enum class Espada { Stick, Botones };
+enum class Espada { Stick, Botones, Natural };
 
 struct Swing {
     int frame = 0, len = 0;      // len == 0: no hay espadazo en curso
@@ -245,7 +239,7 @@ struct State {
     Espada modo = Espada::Stick;
     float invX = 1, invY = 1;
     uint32_t prevRaw = 0, prevHold = 0, consumed = 0;
-    float yaw = 0, pitch = 0;           // postura: giro (+ a la izquierda) y cabeceo (+ arriba), radianes
+    float yaw = 0, pitch = 0, roll = 0;           // postura: giro (+ a la izquierda) y cabeceo (+ arriba), radianes
     V3 angle{0, 0, 0};
     float posX = 0, posY = 0;
     bool charging = false;
@@ -263,12 +257,13 @@ void InitLocked() {
     g.init = true;
     const char* e = std::getenv("TUNA_SS_ESPADA");
     g.modo = (e && std::strcmp(e, "botones") == 0) ? Espada::Botones : Espada::Stick;
+    if (e && std::strcmp(e, "natural") == 0) g.modo = Espada::Natural;
     const char* ix = std::getenv("TUNA_SS_INVERTIR_X");
     const char* iy = std::getenv("TUNA_SS_INVERTIR_Y");
     g.invX = (ix && std::strcmp(ix, "1") == 0) ? -1.0f : 1.0f;
     g.invY = (iy && std::strcmp(iy, "1") == 0) ? -1.0f : 1.0f;
     std::fprintf(stderr, "[tuna-ss] Wii Remote virtual (MotionPlus + Nunchuk) en el canal 1; espada: %s\n",
-                 g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
+                 g.modo == Espada::Natural ? "natural v1" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
 }
 
 float Dz(float v) { return std::fabs(v) < 0.15f ? 0.0f : v; }
@@ -303,6 +298,7 @@ void AimLocked(float rx, float ry) {
     g.pitch = Clamp(g.pitch + ry * 1.8f * kDt, -0.7f, 0.7f);
 }
 
+""" + Path(__file__).with_name("ss_natural.inc").read_text(encoding="utf-8") + r"""
 // Una vuelta: botones, espada y postura. Devuelve los botones del Wii Remote.
 uint32_t StepLocked(const TunaSSRaw& r, V3& rot, V3& accOut, V3& fsAcc) {
     const uint32_t pressed = r.buttons & ~g.prevRaw;
@@ -431,7 +427,7 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
     WF(p + kVec, px - g.posX); WF(p + kVec + 4, py - g.posY);
     WF(p + kSpeed, std::sqrt((px - g.posX) * (px - g.posX) + (py - g.posY) * (py - g.posY)));
     g.posX = px; g.posY = py;
-    WF(p + kHorizon, 1.0f); WF(p + kHorizon + 4, 0.0f);
+    WF(p + kHorizon, std::cos(g.roll)); WF(p + kHorizon + 4, std::sin(g.roll));
     WF(p + kHoriVec, 0.0f); WF(p + kHoriVec + 4, 0.0f);
     WF(p + kHoriSpeed, 0.0f);
     WF(p + kDist, 2.0f); WF(p + kDistVec, 0.0f); WF(p + kDistSpeed, 0.0f);
@@ -448,9 +444,9 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
     g.angle = {g.angle.x + rot.x * kDt, g.angle.y + rot.y * kDt, g.angle.z + rot.z * kDt};
     WV(p + kMplsAngle, g.angle);
     const float cy = std::cos(g.yaw), sy = std::sin(g.yaw), cp = std::cos(g.pitch), sp = std::sin(g.pitch);
-    const V3 X{cy, 0, -sy};
     const V3 Z{sy * cp, sp, cy * cp};
-    const V3 Y{Z.y * X.z - Z.z * X.y, Z.z * X.x - Z.x * X.z, Z.x * X.y - Z.y * X.x};
+    V3 X{}, Y{};
+    NaturalAxes(cy, sy, cp, sp, X, Y);
     WV(p + kMplsX, X); WV(p + kMplsY, Y); WV(p + kMplsZ, Z);
     Memory::Write32(p + kMplsTail, 0);
 }
@@ -490,7 +486,9 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
             TunaSSRaw r{};
             TunaSS_ReadRaw(&r);
             V3 rot{}, acc{}, fsAcc{};
-            const uint32_t hold = StepLocked(r, rot, acc, fsAcc);
+            const uint32_t hold = g.modo == Espada::Natural
+                ? NaturalStep(r, ReadPlayer(ctx->gpr[13]), rot, acc, fsAcc)
+                : StepLocked(r, rot, acc, fsAcc);
             WriteSampleLocked(samples, hold, rot, acc, fsAcc, r.lx, r.ly);
         }
     }
