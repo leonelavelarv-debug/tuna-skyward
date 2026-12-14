@@ -30,7 +30,9 @@ command -v docker >/dev/null || { echo "falta Docker (Docker Desktop con integra
 [ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
 GXDIR="$WS/$RT/tuna_gx"
 [ -f "$GXDIR/CMakeLists.txt" ] && grep -q 'uniform int u_depth_copy;' "$GXDIR/src/gl_renderer.cpp" \
-  || { echo "Falta la copia de Tuna GX con el parche Z24. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+  && grep -q 'TunaSSPrepareScratch' "$GXDIR/src/gl_renderer.cpp" \
+  && grep -q 'dst8 | src8' "$GXDIR/src/gl_shadergen.cpp" \
+  || { echo "Falta la copia de Tuna GX con Z24 y OR RGB8. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 [ -f "$WS/$GEN/build_shards/shards.cmake" ] || { echo "falta el manifiesto de compilación: corre scripts/compilar.sh en la PC"; exit 1; }
 [ -f "$WS/$GEN/RuntimeConfig.h" ] || { echo "falta $GEN/RuntimeConfig.h: corre scripts/compilar.sh"; exit 1; }
 grep -q "$GEN/RuntimeConfig.h" "$WS/$RT/game/runtime_config_values.cpp" \

@@ -354,13 +354,14 @@ GX_ALPHA_EDITS = (
     # Diagnóstico (F12): el formato del EFB en cada lote y en cada copia, y una línea
     # al arrancar que confirma que esta copia de tuna_gx es la que se compiló.
     ("            it.dstAlpha = (bp[0x42] >> 8) & 1;\n",
+     "            it.copyCmode = cm;  // GXCopyTex puede apagar la lógica antes de la copia.\n"
      "            it.copyPixFmt = bp[0x43];  // tuna-skyward: formato del EFB del lote (para el registro)\n"
      "            it.dstAlpha = (bp[0x42] >> 8) & 1;\n", "formato del lote"),
     ("cmode %06x zmode %06x\", cp[1] & 0x3FF,", "cmode %06x zmode %06x pf %u\", cp[1] & 0x3FF,", "registro de copias"),
     ("it.copyCmode, it.copyZmode);", "it.copyCmode, it.copyZmode, it.copyPixFmt & 7);", "registro de copias (valor)"),
     ("\"%.0fx%.0f tex0 %08x tex1 %08x screen texgens %x\",",
-     "\"%.0fx%.0f tex0 %08x tex1 %08x screen texgens %x pf %u\",", "registro de lotes"),
-    ("p.uids[it.uid].screenTexGens);", "p.uids[it.uid].screenTexGens, it.copyPixFmt & 7);", "registro de lotes (valor)"),
+     "\"%.0fx%.0f tex0 %08x tex1 %08x screen texgens %x pf %u cmode %06x or8 %u ztex %x fog %x\",", "registro de lotes"),
+    ("p.uids[it.uid].screenTexGens);", "p.uids[it.uid].screenTexGens, it.copyPixFmt & 7, it.copyCmode, p.uids[it.uid].logicOr8, p.uids[it.uid].zTex, p.uids[it.uid].fogSel);", "registro de lotes (valor)"),
     ("    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n",
      "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n"
      "    port_log(\"tuna-skyward: EFB sin alfa (RGB8_Z24) = alfa 1 en copias y mezcla (uniform %d)\", (int)sTunaSSAlphaOneLoc);\n",
@@ -421,8 +422,8 @@ GX_ALPHA_EDITS = (
     ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
      "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
      "// se leen de otra forma. Se copia el color y se reescribe con el shader de arriba.\n"
-     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6) {\n"
-     "    if (!sTunaSSReinterpretProg) return;\n"
+     "static void TunaSSPrepareScratch(EfbTarget& t) {\n"
+     "    glActiveTexture(GL_TEXTURE0);\n"
      "    if (sTunaSSReinterpretW != t.width || sTunaSSReinterpretH != t.height) {\n"
      "        if (sTunaSSReinterpretTex) {\n"
      "            glDeleteTextures(1, &sTunaSSReinterpretTex);\n"
@@ -439,6 +440,10 @@ GX_ALPHA_EDITS = (
      "        sTunaSSReinterpretW = t.width;\n"
      "        sTunaSSReinterpretH = t.height;\n"
      "    }\n"
+     "}\n\n"
+     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6) {\n"
+     "    if (!sTunaSSReinterpretProg) return;\n"
+     "    TunaSSPrepareScratch(t);\n"
      "    glDisable(GL_SCISSOR_TEST);\n"
      "    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);\n"
      "    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sTunaSSReinterpretFbo);\n"
@@ -479,7 +484,69 @@ GX_ALPHA_EDITS = (
      "            }\n"
      "        }\n"
      "        if (it.type == IT_COPY) {\n", "cambio de formato en el bucle de dibujo"),
+    # La operación lógica forma parte del programa. Cada dibujo necesita ver
+    # el destino que dejó el anterior, incluso si ambos usan el mismo estado.
+    ("            bp[reg] = v & 0xFFFFFF;\n", """            if (reg == 0x41 && (bp[0x43] & 7) == 0 &&
+                ((bp[reg] & 0xF80Bu) == 0x700Au) != ((v & 0xF80Bu) == 0x700Au)) uidDirty = true;
+            bp[reg] = v & 0xFFFFFF;
+""", "clave BP de OR"),
+    ("lastDrawReusable = !uidDirty;", "lastDrawReusable = !uidDirty && !uid.logicOr8;", "separar OR consecutivos"),
+    ("if (!b || b->endWord != first || !sameBatchState(*b, it))",
+     "if (uid.logicOr8 || !b || b->endWord != first || !sameBatchState(*b, it))", "no agrupar OR"),
+    ("        EfbTarget& t = *cur;\n", """        EfbTarget& t = *cur;
+        const ShaderUid& ssUid = this->cur->uids[it.uid];
+        if (dumpingCopies && (it.copyPixFmt & 7) == 0 && (it.texMask & 1) &&
+            it.tex[0] != ~0u && (it.tex[0] & 0x80000000u)) {
+            port_log("SS RGB8 tras copia %d: cmode %06x or8 %u ztex %x fog %x",
+                     copyDumpSeq, it.copyCmode, ssUid.logicOr8, ssUid.zTex, ssUid.fogSel);
+        }
+        if (ssUid.logicOr8) {
+            // La unidad 12 queda fuera de GX (0..7) y de los datos del VS (8..11).
+            // Reusar el temporal de reinterpretación evita otra textura de pantalla.
+            TunaSSPrepareScratch(t);
+            glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+            glActiveTexture(GL_TEXTURE12);
+            glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);
+            glBindSampler(12, 0);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, t.width, t.height);
+            gs.forget();
+        }
+""", "destino RGB8 antes del OR"),
+    ("                pendingUids.push_back(it.uid);\n", """                pendingUids.push_back(it.uid);
+                // La restauración y la composición finales van al XFB. Si faltan
+                // sus programas se presenta el área de trabajo del desenfoque.
+                if (!it.depthTest && it.idxCount == 6 && (it.texMask & 1) &&
+                    it.tex[0] != ~0u && (it.tex[0] & 0x80000000u)) syncUid[it.uid] = 1;
+""", "preparar la composición antes de presentar"),
 )
+
+# RGB8 se usa como 24 bits empaquetados. El OR combina los bits de la
+# máscara con el color previo, incluso cuando la salida del TEV es negra.
+GX_SHADER_EDITS = {
+    "gl_shadergen.h": (
+        ("    uint32_t efbHasAlpha;\n", "    uint32_t efbHasAlpha;\n    uint32_t logicOr8;\n", "clave OR RGB8"),
+    ),
+    "gl_shadergen.cpp": (
+        ("    u.efbHasAlpha = pixFmt == 1;", """    // BP 41: lógica activa, sin blend ni resta, GX_LO_OR y escritura de RGB.
+    u.logicOr8 = pixFmt == 0 && (bp[0x41] & 0xF80Bu) == 0x700Au;
+    u.efbHasAlpha = pixFmt == 1;""", "modo OR RGB8"),
+        (r'    o.w("flat in uint v_pix;\n");',
+         r"""    if (u.logicOr8) o.w("layout(binding = 12) uniform highp sampler2D ss_dst;\n");
+    o.w("flat in uint v_pix;\n");""", "textura OR"),
+        (r'        o.w("  {\n    float zc = floor(clamp(v_gxz, 0.0, 1.0) * 16777215.0);\n");',
+         r"""        if (u.zTex)
+            o.w("  {\n    float zc = round(gl_FragDepth * 16777215.0);\n");
+        else
+            o.w("  {\n    float zc = floor(clamp(v_gxz, 0.0, 1.0) * 16777215.0);\n");""", "niebla tras Z texture"),
+        (r'    o.w("  o_color = clamp(outc, 0.0, 1.0);\n");',
+         r"""    o.w("  o_color = clamp(outc, 0.0, 1.0);\n");
+    if (u.logicOr8) {
+        o.w("  uvec3 dst8 = uvec3(round(texelFetch(ss_dst, ivec2(gl_FragCoord.xy), 0).rgb * 255.0));\n");
+        o.w("  uvec3 src8 = uvec3(round(o_color.rgb * 255.0));\n");
+        o.w("  o_color.rgb = vec3(dst8 | src8) / 255.0;\n");
+    }""", "OR de los bytes RGB"),
+    ),
+}
 GX_CMAKE_RX = re.compile(r'set\(TUNA_GX_DIR "\$\{CMAKE_CURRENT_LIST_DIR\}/\.\./\.\./tuna_gx" CACHE PATH\s*\n\s*"[^"\n]*"\)')
 GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH\n'
                 '    "tuna-skyward: copia propia de tuna_gx dentro del runtime del juego" FORCE)')
@@ -499,14 +566,29 @@ def patch_tuna_gx_alpha(dst_rt, ws):
             missing.append(what)
         else:
             work = work.replace(old, new)
+    shaders = {}
+    for filename, edits in GX_SHADER_EDITS.items():
+        path = os.path.join(src, "src", filename)
+        if not os.path.isfile(path):
+            missing.append(filename)
+            continue
+        code = _rd(path)
+        for old, new, what in edits:
+            if code.count(old) != 1:
+                missing.append(what)
+            else:
+                code = code.replace(old, new)
+        shaders[filename] = code
     if missing or not GX_CMAKE_RX.search(ctext):
-        print("AVISO: tuna_gx cambió (%s); el alfa de RGB8_Z24 no se corrigió" % (", ".join(missing) or "TunaGx.cmake"))
+        print("AVISO: tuna_gx cambió (%s); los ajustes de EFB no se aplicaron" % (", ".join(missing) or "TunaGx.cmake"))
         return "**no aplicado**: tuna_gx con otra forma (%s)" % (", ".join(missing) or "TunaGx.cmake")
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
+    for filename, code in shaders.items():
+        _wr(os.path.join(dst, "src", filename), code)
     _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
-    return "copia propia en tuna_gx/: alfa 1 en RGB8, RGB8 <-> RGBA6 y copias Z24 por canal"
+    return "copia propia en tuna_gx/: alfa 1 en RGB8, RGB8 <-> RGBA6, copias Z24 por canal, OR RGB8 y niebla con Z texture"
 
 
 # En la consola (KNULLI) ports/ está en exFAT/FAT: no hay enlaces duros y link() falla,

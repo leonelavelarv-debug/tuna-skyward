@@ -57,6 +57,30 @@ Actualiza también el lanzador y `tunaskyward/configurar.sh`. Al iniciar se
 ajusta `[paths].dvd_root` a la ubicación actual del disco. Los demás ajustes
 y las partidas se conservan.
 
+### Recuadro en la pantalla de título
+
+En el cuadro 1250 la escena aún está completa en la copia 20. Antes del
+tercer lote de alfa el fondo ya es negro fuera del área de trabajo. La
+copia 27 aporta aproximadamente un 40 % de la imagen al mezclar. Solo la
+esquina restaurada a partir de la copia 21 conserva el brillo completo.
+
+Esta revisión implementa `GX_LO_OR` para RGB8 en la copia privada de
+Tuna GX. Conserva los bits del color al combinar la máscara y usa la
+profundidad de la textura Z para calcular la niebla cuando está activa.
+La operación toma una instantánea por dibujo, con un coste de memoria
+que queda por medir en la Mali. Los polígonos superpuestos dentro del
+mismo dibujo comparten esa instantánea. Los programas para componer
+cuadriláteros de copias del EFB sin prueba Z se preparan antes de usarlos.
+La caché de shaders anterior se regenera por el cambio de clave.
+
+La prueba en Mesa usa entradas sintéticas. Falta confirmar el modo del
+dibujo en la consola, ya que la captura anterior solo incluía el modo
+durante la copia. Con `TUNA_DEBUG=1`, pulsa R3 una vez en el título y
+busca `SS RGB8 tras copia 23` en `launcher.log`. El campo `or8 1` confirma
+que se activó OR. Comprueba el cielo en ambos lados del logotipo y al
+abrir el menú. Para medir los FPS, vuelve a arrancar con la depuración
+desactivada y espera a que se carguen los shaders.
+
 ### Comprobación en la RG35XX H
 
 1. Arranca dos veces con el disco europeo extraído. Verifica que carga la

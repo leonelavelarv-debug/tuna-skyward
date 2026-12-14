@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include "gl_shadergen.h"
 #include "shader.inc"
 
 static GLuint shader(GLenum type, const char* code) {
@@ -31,6 +32,77 @@ static Pixel sample(GLint mode, int channel) {
     glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, result.data());
     assert(glGetError() == GL_NO_ERROR);
     return result;
+}
+
+// Reproduce el paso RGB8 entre la copia de Z y la lectura A8, sin datos del juego.
+static void testDof(GLuint colorTexture) {
+    uint32_t bp[256]{}, xf[256]{};
+    bp[0x28] = 0x3cb3c0;  // textura 0
+    bp[0xc0] = 0x08ffff;  // TEV negro
+    bp[0xc1] = 0x08fff0;
+    bp[0xf1] = 5u << 20;  // niebla lineal ortográfica
+    bp[0xf3] = 0x3f0000;
+    bp[0xf5] = 10;         // Z24 reemplaza la profundidad del polígono
+    bp[0xf6] = 4;
+    bp[0xf7] = 14;
+    xf[0x3f] = 1;
+    auto key = [&](unsigned mode, unsigned pf) {
+        bp[0x41] = mode;
+        bp[0x43] = pf;
+        return gpu::makeShaderUid(bp, xf, 0, false);
+    };
+    const auto uid = key(0x712e, 0);
+    assert(uid.logicOr8 && !key(0x712c, 0).logicOr8 && !key(0x712f, 0).logicOr8);
+    assert(!key(0x7124, 0).logicOr8 && !key(0x712e, 1).logicOr8 && !key(0x612e, 0).logicOr8);
+    assert(!(key(0x712c, 0) == uid));
+    const char* vs = R"(#version 320 es
+precision highp float;
+flat out highp uint v_pix;
+out vec3 v_tex0;
+out float v_gxz;
+void main() {
+    vec2 xy = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    gl_Position = vec4(2.0 * xy - 1.0, 0.0, 1.0);
+    v_pix = 0u;
+    v_tex0 = vec3(0.5, 0.5, 1.0);
+    v_gxz = 0.0;
+}
+)";
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, shader(GL_VERTEX_SHADER, vs));
+    glAttachShader(prog, shader(GL_FRAGMENT_SHADER, gpu::genFragmentShader(uid).c_str()));
+    glLinkProgram(prog);
+    GLint ok;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    assert(ok);
+    glUseProgram(prog);
+    GLfloat states[31][4]{};
+    states[9][2] = 62.0f / 255.0f;
+    states[10][0] = 1.0f;
+    GLuint buf, dst;
+    glGenBuffers(1, &buf);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(states), states, GL_STATIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, buf);
+    glActiveTexture(GL_TEXTURE12);
+    glGenTextures(1, &dst);
+    glBindTexture(GL_TEXTURE_2D, dst);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    for (int z : {0, 128, 255}) {
+        glClearColor(0xa3 / 255.f, 0x55 / 255.f, 0xc1 / 255.f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glActiveTexture(GL_TEXTURE12);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, colorTexture);
+        const Pixel zrgb = {GLubyte(z), 0, 0, 255};
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, zrgb.data());
+        const auto result = sample(-1, 0);
+        const int mask = z == 0 ? 0 : z == 128 ? 31 : 62;
+        assert(result[0] == 0xa3 && result[1] == 0x55 && result[2] == (0xc1 | mask));
+    }
+    puts("OK: OR RGB8 conserva el color y la máscara responde a tres profundidades");
 }
 
 int main() {
@@ -95,4 +167,5 @@ int main() {
     glUniform1i(glGetUniformLocation(p, "u_alpha_one"), 1);
     assert(sample(mode, 0) == Pixel({12,34,56,255}));
     printf("OK: 42 muestras Z, error máximo %d/16777215 y dos copias de color\n", maxError);
+    testDof(t[0]);
 }

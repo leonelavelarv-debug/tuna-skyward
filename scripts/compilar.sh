@@ -22,7 +22,9 @@ JOBS="${JOBS:-$(nproc)}"
 [ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
 GXDIR="$WS/$RT/tuna_gx"
 [ -f "$GXDIR/CMakeLists.txt" ] && grep -q 'uniform int u_depth_copy;' "$GXDIR/src/gl_renderer.cpp" \
-  || { echo "Falta la copia de Tuna GX con el parche Z24. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+  && grep -q 'TunaSSPrepareScratch' "$GXDIR/src/gl_renderer.cpp" \
+  && grep -q 'dst8 | src8' "$GXDIR/src/gl_shadergen.cpp" \
+  || { echo "Falta la copia de Tuna GX con Z24 y OR RGB8. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 if [ "${1:-}" != "--sin-traducir" ]; then
   JUEGO="$JUEGO" WS="$WS" ESTRICTO=1 bash "$ROOT/scripts/traducir.sh"
 fi

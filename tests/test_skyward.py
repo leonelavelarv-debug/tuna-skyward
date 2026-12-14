@@ -663,6 +663,9 @@ class Skyward(unittest.TestCase):
                          if not any(old in n for _o, n, _w2 in edits[:i]))   # las que salen de otro cambio, no
             with open(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp"), "w") as fh:
                 fh.write(gl)
+            for filename, anchors in ss_runtime.GX_SHADER_EDITS.items():
+                with open(os.path.join(ws, "tuna_gx", "src", filename), "w") as fh:
+                    fh.write("".join(old for old, _, _ in anchors))
             with open(os.path.join(ws, "tuna_gx", "CMakeLists.txt"), "w") as fh:
                 fh.write("# tuna_gx\n")
             with open(os.path.join(rt, "cmake", "TunaGx.cmake"), "w") as fh:
@@ -679,6 +682,11 @@ class Skyward(unittest.TestCase):
             self.assertIn("glUniform1i(copyDepthLoc, zcopy ? 1 : 0)", new)
             self.assertNotIn("mode = 11;", new)
             self.assertIn("if (preserveEfbDepth)", new)
+            self.assertIn("glCopyTexSubImage2D", new)
+            self.assertIn("&& !uid.logicOr8", new)
+            self.assertIn("or8 %u ztex %x fog %x", new)
+            self.assertIn("dst8 | src8", read_text(os.path.join(rt, "tuna_gx", "src", "gl_shadergen.cpp")))
+            self.assertNotIn("dst8 | src8", read_text(os.path.join(ws, "tuna_gx", "src", "gl_shadergen.cpp")))
             self.assertEqual(read_text(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp")), gl)  # el de Tuna Kart no se toca
             self.assertIn('"${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH', read_text(os.path.join(rt, "cmake", "TunaGx.cmake")))
             # con otra forma no se aplica nada
