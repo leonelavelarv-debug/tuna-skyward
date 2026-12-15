@@ -300,6 +300,36 @@ def patch_gx_mem2(dst_rt):
 # EFB en 336,224). El arreglo va en una copia propia de tuna_gx dentro del runtime
 # del juego: el tuna_gx de Tuna Kart no se toca.
 GX_ALPHA_EDITS = (
+    ("    std::unordered_map<u64, CopyTex> copies;",
+     "    ss_efb::Pool ssPool;\n    std::unordered_map<u64, CopyTex> copies;", "reserva de copias"),
+    ("""        glDeleteTextures(1, &c.tex);
+        glDeleteFramebuffers(1, &c.fbo);
+        c.tex = c.fbo = 0;
+    }
+    if (!c.tex) {
+        glGenTextures(1, &c.tex);""",
+     """        if (key != kXfbCopyKey) {
+            ssPool.resize(c, w, h, cur->number);
+        } else {
+            glDeleteTextures(1, &c.tex);
+            glDeleteFramebuffers(1, &c.fbo);
+            c = {};
+        }
+    }
+    if (!c.tex) {
+        ++ss_efb::stats.created;
+        glGenTextures(1, &c.tex);""", "reutilizar destinos de igual tamaño"),
+    ("void Renderer::Impl::evictCopies() {",
+     "void Renderer::Impl::evictCopies() {\n    ssPool.trim(cur->number);", "caducar reserva"),
+    ("    const std::vector<Item>& items = cur->items;",
+     "    const auto ssStart = port_host_time_ns();\n    const std::vector<Item>& items = cur->items;", "inicio del render"),
+    ("""        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
+    }
+}""",
+     """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
+    }
+    ss_efb::stats.finish(port_host_time_ns() - ssStart, ssPool.bytes);
+}""", "medición del render"),
     ("static const char* kCopyFs = R\"(#version 320 es\n",
      "static GLint sTunaSSAlphaOneLoc = -1;  // tuna-skyward: EFB sin alfa\n"
      "static const char* kCopyFs = R\"(#version 320 es\n", "declaración"),
@@ -421,7 +451,7 @@ GX_ALPHA_EDITS = (
      "    }\n", "programa de reinterpretación"),
     ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
      "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
-     "// se leen de otra forma. Se copia el color y se reescribe con el shader de arriba.\n"
+     "// se leen de otra forma. El shader de arriba lee el color anterior y escribe el nuevo.\n"
      "static void TunaSSPrepareScratch(EfbTarget& t) {\n"
      "    glActiveTexture(GL_TEXTURE0);\n"
      "    if (sTunaSSReinterpretW != t.width || sTunaSSReinterpretH != t.height) {\n"
@@ -432,11 +462,15 @@ GX_ALPHA_EDITS = (
      "        glGenTextures(1, &sTunaSSReinterpretTex);\n"
      "        glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);\n"
      "        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, t.width, t.height);\n"
-     "        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);\n"
-     "        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);\n"
-     "        glGenFramebuffers(1, &sTunaSSReinterpretFbo);\n"
-     "        glBindFramebuffer(GL_FRAMEBUFFER, sTunaSSReinterpretFbo);\n"
-     "        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sTunaSSReinterpretTex, 0);\n"
+     """        // Igual que createTarget: los efectos a media escala filtran el color.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        if (!(ss_efb::mode() & 1)) {
+            glGenFramebuffers(1, &sTunaSSReinterpretFbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, sTunaSSReinterpretFbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sTunaSSReinterpretTex, 0);
+        }
+"""
      "        sTunaSSReinterpretW = t.width;\n"
      "        sTunaSSReinterpretH = t.height;\n"
      "    }\n"
@@ -445,10 +479,22 @@ GX_ALPHA_EDITS = (
      "    if (!sTunaSSReinterpretProg) return;\n"
      "    TunaSSPrepareScratch(t);\n"
      "    glDisable(GL_SCISSOR_TEST);\n"
-     "    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);\n"
-     "    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sTunaSSReinterpretFbo);\n"
-     "    glBlitFramebuffer(0, 0, t.width, t.height, 0, 0, t.width, t.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);\n"
-     "    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);\n"
+     """    if (ss_efb::mode() & 1) {
+        // El nombre del FBO identifica el EFB entre cuadros. Solo cambia el color,
+        // sin tocar profundidad ni stencil. El shader cubre todo el nuevo destino.
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+        std::swap(t.color, sTunaSSReinterpretTex);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color, 0);
+        const GLenum attachment = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attachment);
+        ++ss_efb::stats.swaps;
+    } else {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sTunaSSReinterpretFbo);
+        glBlitFramebuffer(0, 0, t.width, t.height, 0, 0, t.width, t.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    }
+"""
      "    glViewport(0, 0, t.width, t.height);\n"
      "    glDisable(GL_BLEND);\n"
      "    glDisable(GL_DEPTH_TEST);\n"
@@ -567,7 +613,7 @@ GX_TEX_EDITS = {
                 if (!ssTextures.get(e.image, key, h)) decode(*e.image, src, key);""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_efb.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -621,7 +667,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

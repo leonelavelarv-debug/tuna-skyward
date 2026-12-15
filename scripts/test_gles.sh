@@ -12,3 +12,11 @@ grep -q 'dst8 | src8' "$GX/src/gl_shadergen.cpp" || { echo "Falta OR RGB8. Ejecu
 sed -n '/static const char\* kCopyVs =/,/^)";/p; /static const char\* kCopyFs =/,/^)";/p' "$renderer" > "$tmp/shader.inc"
 "${CXX:-c++}" -std=c++20 -I"$tmp" -I"$GX/src" "$ROOT/tests/gles_depth.cpp" "$GX/src/gl_shadergen.cpp" -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/test"
 TUNA_DEBUG=0 PETARI_GLVIS= EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/test"
+
+# Enlazar únicamente las rutinas de EFB del renderer generado.
+"${CXX:-c++}" -std=c++20 -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
+  -I"$GX/include" -I"$GX/src" "$ROOT/tests/gles_efb.cpp" -Wl,--gc-sections \
+  -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/efb"
+for mode in 0 1 2 3; do
+    TUNA_SS_EFB="$mode" EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+done

@@ -93,6 +93,35 @@ texturas de datos de la Mali. En la consola, camina desde la chimenea
 hacia la mesa y vuelve junto a la pared. Comprueba que se vea el piso
 entre las piedras y que la niebla a distancia se conserve.
 
+### Rendimiento del EFB en H700
+
+Al cambiar entre RGB8 y RGBA6, el shader lee el color anterior y escribe
+en el temporal. Ambos intercambian su función sin duplicar la pantalla.
+El FBO y la textura de profundidad se conservan. Cuando cambia el tamaño
+de una copia, se guardan hasta ocho destinos libres con un máximo total de
+2 MiB de píxeles RGBA8, sin contar los metadatos del controlador. Caducan
+después de 120 cuadros de juego sin uso. El XFB queda fuera de la reserva.
+
+Elige una opción en `tunaskyward/env.txt` y reinicia el juego.
+
+| Opción | Cambios de formato sin copia previa | Reutilizar destinos |
+|---|---|---|
+| `TUNA_SS_EFB=3` (predeterminada) | Sí | Sí |
+| `TUNA_SS_EFB=1` | Sí | No |
+| `TUNA_SS_EFB=2` | No | Sí |
+| `TUNA_SS_EFB=0` | No | No |
+
+Para medir, desactiva `TUNA_DEBUG` y repite el mismo recorrido durante
+un minuto con los modos 0 y 3. Espera a que se compile la escena. En
+`launcher.log`, cada línea `[ss-efb]` resume 120 renderizados. Compara
+la mediana (p50) y el percentil 95 (p95) junto con los cuadros renderizados
+por segundo. El tiempo incluye esperas del controlador durante el dibujo.
+La preparación en otro hilo y la presentación se miden por separado.
+Comprueba también el título, las sombras, el suelo y el cambio de habitación.
+
+En PC, `SS_BENCH=1 bash scripts/test_gles.sh` añade una medición aislada
+de seis cambios de formato a 640 × 528. Solo la prueba usa `glFinish`.
+
 ### Comprobación en la RG35XX H
 
 1. Arranca dos veces con el disco europeo extraído. Verifica que carga la
