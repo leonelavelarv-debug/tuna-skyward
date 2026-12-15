@@ -867,6 +867,7 @@ REL_CPP = r"""// Generado por tuna-skyward/tools/runtime/ss_runtime.py: no edita
 #include "memory.h"
 #include "ppc_runtime.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -881,6 +882,9 @@ struct RelMod {{ uint32_t id, prolog, epilog, unresolved; uint16_t first, count;
 constexpr uint32_t kModuleListHead = 0x800030C8u;   // __OSModuleInfoList
 constexpr uint32_t kModuleListTail = 0x800030CCu;
 
+// El selector y el teclado comparten la escena de título. El actor de
+// fondo puede estar activo aunque aún no haya empezado la partida.
+std::atomic<uint32_t> g_fileSelect{{0}};
 std::once_flag g_snapOnce;
 std::vector<uint8_t> g_snap;   // datos de la ventana tal como los dejó el pre-enlazado
 
@@ -933,6 +937,7 @@ uint32_t LinkImpl(uint32_t info) {{
     Memory::Write32(info + 8, tail);
     Memory::Write32(info + 4, 0);
     Memory::Write32(kModuleListTail, info);
+    if (id == kFileSelectId) g_fileSelect.store(info, std::memory_order_relaxed);
     return 1;
 }}
 
@@ -941,9 +946,13 @@ uint32_t UnlinkImpl(uint32_t info) {{
     const uint32_t next = Memory::Read32(info + 4), prev = Memory::Read32(info + 8);
     if (next == 0) Memory::Write32(kModuleListTail, prev); else Memory::Write32(next + 8, prev);
     if (prev == 0) Memory::Write32(kModuleListHead, next); else Memory::Write32(prev + 4, next);
+    uint32_t expected = info;
+    g_fileSelect.compare_exchange_strong(expected, 0, std::memory_order_relaxed);
     return 1;
 }}
 }} // namespace
+
+extern "C" bool TunaSS_FileSelect() {{ return g_fileSelect.load(std::memory_order_relaxed) != 0; }}
 
 extern "C" void TunaRel_OSLink_{link_l}(CpuContext* ctx) {{ ctx->gpr[3] = LinkImpl(ctx->gpr[3]); }}
 extern "C" void TunaRel_OSLinkFixed_{fixed_l}(CpuContext* ctx) {{ ctx->gpr[3] = LinkImpl(ctx->gpr[3]); }}
@@ -968,6 +977,7 @@ def write_tuna_rel(dst_rt, slots, symbols, juego, pid):
     if missing:
         raise SystemExit("no hay dirección confirmada para %s en %s" % (", ".join(missing), symbols))
     mods = sorted(slots["modulos"], key=lambda m: m["id"])
+    file_select = next((m["id"] for m in mods if m["nombre"].lower() == "d_lyt_file_select"), 0xffffffff)
     secs, rows = [], []
     for m in mods:
         first = len(secs)
@@ -978,6 +988,7 @@ def write_tuna_rel(dst_rt, slots, symbols, juego, pid):
     inc = ["// Generado de rel_slots.json (tu disco %s): no se sube a GitHub." % juego,
            "constexpr uint32_t kRelDataLo = 0x%su;" % slots["codigo_hasta"],
            "constexpr uint32_t kRelDataHi = 0x%su;" % slots["datos_hasta"],
+           "constexpr uint32_t kFileSelectId = %du;" % file_select,
            "const RelSec kRelSecs[] = {"] + secs + ["};", "const RelMod kRelMods[] = {"] + rows + ["};"]
     hdir = os.path.join(dst_rt, "src", "hle", "os")
     with open(os.path.join(hdir, "tuna_rel_%s.inc" % pid), "w", encoding="utf-8") as fh:

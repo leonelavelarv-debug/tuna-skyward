@@ -31,16 +31,18 @@ El registro de arranque automático de MotionPlus no debe abrir la guía. En eje
 
 ## Seleccionar partida y escribir el nombre
 
-- Mueve el puntero con el stick derecho, como en Galaxy para KNULLI. Inclina poco para ir despacio y más para ir rápido. Si mantienes la misma inclinación, no acelera con el tiempo. Al soltarlo, el puntero se queda en su sitio.
-- Para cambiar de letra dentro de una fila, mueve el stick en horizontal. El port filtra pequeños desvíos del otro eje. Al llegar al borde, invierte la dirección para regresar sin esperar.
-- Mantén R1 mientras mueves el derecho para afinar sobre una letra. R3 centra el puntero.
-- Confirma con A o R2. Si el stick seguía inclinado al pulsar, vuelve al centro antes de mover el puntero otra vez.
-- En pantallas con navegación por Nunchuk, el stick izquierdo da un paso por inclinación. Céntralo para el siguiente paso. La cruceta conserva sus botones de Wii.
-- Si la pantalla quedó en otro modo, usa → + R3 para forzar el puntero de menú. Al terminar pulsa → + A para volver al automático.
+El selector de partida y el teclado usan el puntero relativo de Tuna Galaxy 2. Funciona con los perfiles `natural`, `stick` y `botones`, tanto en layout Nintendo como Xbox. Al salir se conserva tu perfil de partida. El perfil natural usa también este control en las demás pantallas que reconoce como menú.
 
-El registro de arranque muestra `natural v1 / puntero Wii`. En `env.txt`, la velocidad de menú `TUNA_SS_MENU_VEL=100` es el ajuste normal. Prueba `70` para ir un 30 % más despacio. Un límite de desplazamiento por muestra evita saltos si se retrasa un cuadro. Se aceptan enteros de 30 a 150. Reinicia el port al cambiarlo. La mira de objetos y la rueda mantienen su comportamiento anterior.
+- Mueve el **stick derecho** y suéltalo sobre la opción o la letra. El puntero se detiene ahí. Cada eje filtra el ruido por separado para que puedas recorrer una fila sin desviarte.
+- Mantén **R1** para afinar. Para centrar, suelta el stick y pulsa **R3** con la depuración desactivada.
+- Confirma con **A o R2**. Si confirmas con el stick inclinado, suéltalo antes de moverlo otra vez.
+- El stick izquierdo queda neutro en estos menús. La cruceta conserva la navegación de Wii.
 
-El perfil mantiene una posición 2D para los menús y la entrada del nombre. La envía a KPAD y calcula la orientación equivalente para la proyección MotionPlus con el ángulo inicial del juego. La implementación toma como referencia el [puntero de Galaxy en KNULLI](https://github.com/leonelavelarv-debug/cactus-galaxy/blob/main/platform/knulli/game/native_game_host_knulli.cpp) y la [proyección de Skyward Sword](https://github.com/zeldaret/ss/blob/e272dd717cbdc1b43b2a2302bad57a6dda8e05d9/src/d/d_pad.cpp). La calibración real de SOUP01 queda pendiente de comprobar en consola.
+En `ports/tunaskyward/launcher.log`, busca `menu relativo Galaxy 2 selector=1` al cargar el selector y `selector=0` al descargarlo. El port obtiene el ID de `d_lyt_file_select` de tu disco. Mientras ese módulo está activo, el jugador del fondo no activa el control de la espada. El perfil natural también dispone del atajo → + R3 en otros menús. Para volver al modo automático, pulsa → + A.
+
+El puntero suma hasta 0,035 por eje por actualización al 100 % y usa el reloj de SDL para evitar pasos duplicados. Envía la misma posición a KPAD y a la [proyección MotionPlus](https://github.com/zeldaret/ss/blob/e272dd717cbdc1b43b2a2302bad57a6dda8e05d9/src/d/d_pad.cpp). Falta validar la calibración de SOUP01 en la consola.
+
+En `env.txt`, usa `TUNA_SS_MENU_VEL=70` para ir un 30 % más despacio. Se admiten valores de 30 a 150. Si falta, se usa `TUNA_PUNTERO_VEL` en el mismo intervalo o 100. La zona muerta por eje es del 26 %. Puedes ajustarla con `TUNA_ZONA_DER` entre 0 y 40. Reinicia el port para aplicar estos ajustes. Solo afectan al puntero de menú.
 
 ## Durante la partida
 
@@ -82,7 +84,7 @@ Mantén **→** y pulsa una segunda tecla. Suelta las dos. El cambio es local y 
 
 ## Comprobación en SOUP01
 
-1. Abre una partida. En `ports/tunaskyward/launcher.log` busca `natural v1` y las líneas `[ss-pad]`. El título debería mostrar `modo=menu`. Al poder caminar, busca `modo=pie` y un `actor` distinto de cero. Si sigue en cero, prueba → + L1.
+1. Abre una partida. En `ports/tunaskyward/launcher.log` busca `natural v2` y las líneas `[ss-pad]`. El título debería mostrar `modo=menu`. Al poder caminar, busca `modo=pie` y un `actor` distinto de cero. Si sigue en cero, prueba → + L1.
 2. Prueba las dos diagonales y mantén la palanca en el borde. Cuenta un solo gesto. Selecciona un objeto y suelta L2 antes de centrar el derecho. Comprueba que no aparece otro gesto ni se mueve la mira al cerrar la rueda.
 3. Comprueba un vuelo y una caída por separado. En el registro deberían distinguirse `modo=vuelo` y `modo=caida`. Verifica que A solo produce un aleteo por pulsación.
 4. Para asociar una acción que hayas observado con certeza, copia el valor hexadecimal de `accion` en una de las opciones `TUNA_SS_ACCION_BOMBA`, `TUNA_SS_ACCION_GLIFO`, `TUNA_SS_ACCION_LIRA`, `TUNA_SS_ACCION_MIRA` o `TUNA_SS_ACCION_GESTO` de env.txt. Reinicia el port. Evita IDs que también aparezcan al caminar. Borra la línea para desactivar la asociación.

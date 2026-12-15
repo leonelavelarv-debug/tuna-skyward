@@ -93,7 +93,7 @@ Mode DetectMode(const PlayerView& p) {
 struct MenuInput {
     uint32_t last = 0;
     float x = 0, y = 0; // coordenadas KPAD, derecha y abajo positivas
-    bool clock = false, blocked = false, leftHeld = false;
+    bool clock = false, blocked = false;
 };
 
 struct NaturalState {
@@ -125,12 +125,25 @@ void SSPoint(float x, float y, bool center) {
     g.yaw = center ? 0 : Clamp(g.yaw-x*gain*2.2f*kDt,-.59f,.59f);
     g.pitch = center ? 0 : Clamp(g.pitch+y*gain*1.8f*kDt,-.445f,.445f);
 }
-float SSMenuScale() {
-    const char* s = std::getenv("TUNA_SS_MENU_VEL");
-    if (!s || !*s) return 1.f;
+int SSMenuPercent(const char* name, int lo, int hi, int fallback) {
+    const char* s = std::getenv(name);
+    if (!s || !*s) return fallback;
     char* end = nullptr;
-    long v = std::strtol(s, &end, 10);
-    return end != s && !*end && v >= 30 && v <= 150 ? float(v)*.01f : 1.f;
+    const long v = std::strtol(s, &end, 10);
+    return end != s && !*end && v >= lo && v <= hi ? int(v) : fallback;
+}
+float SSMenuScale() {
+    const int galaxy = SSMenuPercent("TUNA_PUNTERO_VEL",30,150,100);
+    return .01f*SSMenuPercent("TUNA_SS_MENU_VEL",30,150,galaxy);
+}
+
+// Zona muerta independiente por eje como en Tuna Galaxy 2. Un desvío
+// vertical pequeño no cambia de fila aunque X esté al máximo.
+float SSMenuAxis(float v) {
+    static const float dz = .01f*SSMenuPercent("TUNA_ZONA_DER",0,40,26);
+    const float mag = std::fabs(v);
+    if (mag <= dz) return 0;
+    return std::copysign(std::min(1.f,(mag-dz)/(1.f-dz)),v);
 }
 
 // La pantalla de nombre puede leer el puntero IR o la dirección MotionPlus.
@@ -147,58 +160,41 @@ void SSMenuOrientation(float x, float y) {
     g.pitch = std::asin(zy);
 }
 
-// Puntero 2D del perfil natural. El tiempo de SDL se integra una sola vez,
-// aunque el juego pida varias muestras KPAD entre dos presentaciones.
+// La posición pertenece al puntero, no al actor ni a su postura.
+void SSRestoreMenuPoint() {
+    g.posX = n.menu.x;
+    g.posY = n.menu.y;
+    SSMenuOrientation(n.menu.x,n.menu.y);
+}
+
 void SSMenuPoint(TunaSSRaw& r, uint32_t b, uint32_t down, uint32_t hold) {
     static const float scale = SSMenuScale();
     auto& m = n.menu;
-    const uint32_t dt = m.clock ? std::min<uint32_t>(r.ms - m.last, 50u) : 16u;
+    const uint32_t dt = m.clock ? std::min<uint32_t>(r.ms - m.last, 50u) : 0;
     m.last = r.ms;
     m.clock = true;
+
+    // El Nunchuk puede ocultar la mano y mover la selección por su cuenta.
+    r.lx = r.ly = 0;
+    const float x = SSMenuAxis(r.rx)*g.invX, y = SSMenuAxis(r.ry)*g.invY;
+    const bool rest = x == 0 && y == 0;
     const bool confirm = (hold & (kWA|kWB)) != 0;
     const bool reset = (b & kTunaSSRStick) != 0;
-    if (down & kTunaSSRStick) {
+    if (rest) m.blocked = false;
+    else if (confirm || reset) m.blocked = true;
+    if (rest && !confirm && (down & kTunaSSRStick)) {
         m.x = m.y = 0;
-        g.yaw = g.pitch = 0;
+        SSRestoreMenuPoint();
     }
+    if (rest || confirm || reset || m.blocked || !dt) return;
 
-    // La navegación nativa repite mientras el Nunchuk esté inclinado.
-    // Dar un pulso cardinal por inclinación, sin transformar la cruceta.
-    const float lx = r.lx, ly = r.ly;
-    r.lx = r.ly = 0;
-    const float left = std::max(std::fabs(lx),std::fabs(ly));
-    if (left < .32f) m.leftHeld = false;
-    if (left >= .70f && !m.leftHeld) {
-        m.leftHeld = true;
-        if (!confirm && !reset) {
-            if (std::fabs(lx) >= std::fabs(ly)) r.lx = lx > 0 ? 1.f : -1.f;
-            else r.ly = ly > 0 ? 1.f : -1.f;
-        }
-    }
-
-    float x = r.rx*g.invX, y = r.ry*g.invY;
-    const float mag = std::sqrt(x*x+y*y);
-    constexpr float deadzone = .26f;
-    if (mag <= deadzone) m.blocked = false;
-    else if (confirm || reset || m.leftHeld) m.blocked = true;
-    if (n.neutral || confirm || reset || m.blocked || m.leftHeld || mag <= deadzone || !dt) return;
-
-    // Como en Galaxy para KNULLI: la inclinación controla la velocidad en
-    // pantalla. Sin aceleración temporal, rebote ni zona muerta en el borde.
-    const float radius = (std::min(1.f,mag)-deadzone)/(1.f-deadzone);
-    const float speed = (b & kTunaSSRShoulder) ? .16f : 2.4f;
-    // Limitar el salto tras un cuadro lento a un 2,5 % de la dimensión.
-    const float distance = scale * std::min(.05f, speed*(.001f*dt));
-    const float step = std::min(.05f, distance)*radius/mag;
-    // Evitar que el ruido transversal haga cambiar de fila al escribir.
-    if (std::fabs(x) < .15f*std::fabs(y)) x = 0;
-    if (std::fabs(y) < .15f*std::fabs(x)) y = 0;
-    const float nx = Clamp(m.x + x*step, -1.f, 1.f);
-    const float ny = Clamp(m.y - y*step, -1.f, 1.f);
-    if (nx == m.x && ny == m.y) return;
-    m.x = nx;
-    m.y = ny;
-    SSMenuOrientation(nx,ny);
+    // Galaxy 2 suma 0,035 por eje al máximo. Adaptar a 30 Hz con el reloj
+    // SDL, sin repetir el avance si KPAD lee dos veces la misma muestra.
+    const float speed = (b & kTunaSSRShoulder) ? .16f : .035f*30.f;
+    const float step = scale*std::min(.035f, speed*(.001f*dt));
+    m.x = Clamp(m.x + x*step, -1.f, 1.f);
+    m.y = Clamp(m.y - y*step, -1.f, 1.f);
+    SSMenuOrientation(m.x,m.y);
 }
 void SSTrace(const PlayerView& p, Mode mode) {
     static const bool enabled = [] {
@@ -236,11 +232,17 @@ uint32_t SSOverride(uint32_t keys, uint32_t down) {
     return keys & ~n.consumed;
 }
 
-uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fsAcc) {
+uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fsAcc, bool files = false) {
     const uint32_t raw = r.buttons | (r.lt>.5f ? ssLT:0) | (r.rt>.5f ? ssRT:0);
     if (p.ptr != n.player) { n.forced = Mode::Auto; n.harp = false; n.panel = 0; }
-    const bool rightTap = (n.prev & kTunaSSRight) && !(raw & kTunaSSRight);
-    const uint32_t b = SSOverride(raw, raw & ~g.prevRaw);
+    const bool rightTap = !files && (n.prev & kTunaSSRight) && !(raw & kTunaSSRight);
+    if (files) {
+        n.forced = Mode::Auto;
+        n.harp = false;
+        n.panel = 0;
+        n.consumed &= raw & ssRT;
+    }
+    const uint32_t b = files ? raw : SSOverride(raw, raw & ~g.prevRaw);
     g.prevRaw = raw;
     const uint32_t down = b & ~n.prev;
     n.prev = b;
@@ -284,9 +286,13 @@ uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fs
         n.shake = n.pulse = 0;
         n.player = p.ptr;
         n.mode = mode;
-        n.menu = {};
-        // No convertir el movimiento a pie en una selección de menú.
-        if (mode == Mode::Menu && p.ptr) n.menu.leftHeld = true;
+        if (mode == Mode::Menu) {
+            // Volver a la última posición sin arrastrar el reloj ni los
+            // movimientos de la cámara, la rueda o una muestra anterior.
+            n.menu.clock = false;
+            n.menu.blocked = true;
+            SSRestoreMenuPoint();
+        }
         g.sw = {};
     }
     const float yaw = g.yaw, pitch = g.pitch, roll = g.roll;
@@ -301,6 +307,7 @@ uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fs
     if (b & kTunaSSUp) hold |= kWUp;
     if (b & kTunaSSDown) hold |= kWDown;
     if (b & kTunaSSLeft) hold |= leftKey ? kW1:kWLeft;
+    if (files && (b & kTunaSSRight)) hold |= kWRight;
     if (rightTap) hold |= rightKey ? kW2:kWRight;
     if (quit) hold = 0;
     if (center) { n.armed = true; n.neutral = false; }

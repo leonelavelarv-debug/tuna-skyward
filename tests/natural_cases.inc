@@ -40,12 +40,39 @@ void NaturalCases(CpuContext& ctx) {
         std::memcpy(&v, &words[1+offset/4],4);
         return v;
     };
-    step(0,1);
-    read();
+    step(0,1); read();
+    assert(n.mode==Mode::Menu && !g.yaw && !g.sw.len);
+    step(); read();
+    step(0,1); read();
     assert(n.mode==Mode::Menu && g.yaw<0 && !g.sw.len);
     step();
     for (int i=0;i<30;++i) read();
     assert(n.player==actor && n.mode==Mode::Foot);
+    // Selector activo con jugador válido al fondo. Al desenlazar el
+    // módulo, recuperar el perfil de partida sin cambiar sus botones.
+    for (auto profile : {Espada::Stick, Espada::Botones, Espada::Natural}) {
+        g.modo=profile;
+        filesOpen=true;
+        step(); read();
+        step(kTunaSSRStick); read();
+        step(0,1); read();
+        assert(n.mode==Mode::Menu && !g.sw.len && field(kPos)>0);
+        float pointer = field(kPos);
+        step(); read();
+        assert(field(kPos)==pointer && !field(kSpeed) && !g.sw.len);
+        step(kTunaSSSouth); assert(read()==kWA && field(kPos)==pointer);
+        step(); read();
+        filesOpen=false;
+        step(); read();
+        assert(g.modo==profile && n.mode!=Mode::Menu && !g.sw.len);
+        if (profile==Espada::Stick) {
+            step(0,1); read(); assert(g.charging);
+            step(); read(); assert(g.sw.len);
+        } else if (profile==Espada::Botones) {
+            step(kTunaSSSouth,0,0,1); read(); assert(g.sw.stab);
+        }
+        for (int i=0;i<10;++i) { step(); read(); }
+    }
     for (int i=0; i<8; ++i) {
         const float a = i*kPi/4;
         step(0,.7f*std::cos(a),.7f*std::sin(a)); read();

@@ -29,7 +29,7 @@ GEN="generated-$PID"
 SALIDA=build-skyward-aarch64
 command -v docker >/dev/null || { echo "falta Docker (Docker Desktop con integración WSL, como para Tuna Kart)"; exit 1; }
 [ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
-grep -q 'natural v1 / puntero Wii' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp" && grep -q 'SSEventLocked(ev)' "$WS/$RT/src/hle/input/pad.cpp" \
+grep -q 'menu relativo Galaxy 2' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp" && grep -q 'SSEventLocked(ev)' "$WS/$RT/src/hle/input/pad.cpp" \
   || { echo "Falta el mando contextual. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 GXDIR="$WS/$RT/tuna_gx"
 [ -f "$GXDIR/CMakeLists.txt" ] && grep -q 'uniform int u_depth_copy;' "$GXDIR/src/gl_renderer.cpp" \

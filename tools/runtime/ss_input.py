@@ -50,7 +50,7 @@ enum TunaSSRawButton : uint32_t {
 
 struct TunaSSRaw {
     uint32_t buttons;
-    uint32_t ms;  // reloj SDL, solo perfil natural
+    uint32_t ms;  // reloj SDL del perfil natural y del selector de partida
     float lx, ly;   // stick izquierdo, -1..1, y hacia arriba
     float rx, ry;   // stick derecho
     float lt, rt;   // gatillos 0..1 (V y F en el teclado)
@@ -146,7 +146,11 @@ PAD_ACCESSOR = r"""
 extern "C" void TunaSS_ReadRaw(TunaSSRaw* out, bool menu)
 {
     std::lock_guard<std::mutex> lock(g_padMutex);
-    *out = SSNaturalPad() ? ssInputs.read(SDL_GetTicks(), menu) : g_ssRaw;
+    if (SSNaturalPad()) *out = ssInputs.read(SDL_GetTicks(), menu);
+    else {
+        *out = g_ssRaw;
+        if (menu) out->ms = SDL_GetTicks();
+    }
 }
 """
 
@@ -196,6 +200,8 @@ CPP = r"""
 #include <cmath>
 #include <cstring>
 #include <mutex>
+
+extern "C" bool TunaSS_FileSelect();
 
 namespace {
 constexpr float kPi = 3.14159265f;
@@ -263,7 +269,7 @@ void InitLocked() {
     g.invX = (ix && std::strcmp(ix, "1") == 0) ? -1.0f : 1.0f;
     g.invY = (iy && std::strcmp(iy, "1") == 0) ? -1.0f : 1.0f;
     std::fprintf(stderr, "[tuna-ss] Wii Remote virtual (MotionPlus + Nunchuk) en el canal 1; espada: %s\n",
-                 g.modo == Espada::Natural ? "natural v1 / puntero Wii" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
+                 g.modo == Espada::Natural ? "natural v2" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
 }
 
 float Dz(float v) { return std::fabs(v) < 0.15f ? 0.0f : v; }
@@ -422,7 +428,7 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
     const float accValue = std::sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z);
     WF(p + kAccValue, accValue);
     WF(p + kAccSpeed, 0.0f);
-    const bool menu = g.modo == Espada::Natural && n.mode == Mode::Menu;
+    const bool menu = n.mode == Mode::Menu;
     const float px = menu ? n.menu.x : Clamp(-g.yaw / 0.6f, -1.5f, 1.5f);
     const float py = menu ? n.menu.y : Clamp(-g.pitch / 0.45f, -1.5f, 1.5f);
     WF(p + kPos, px); WF(p + kPos + 4, py);
@@ -486,12 +492,36 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
         cb = g.controlCb[0];
         if (sample) {
             TunaSSRaw r{};
-            const bool menu = g.modo == Espada::Natural && (n.mode == Mode::Menu || n.mode == Mode::Auto);
-            TunaSS_ReadRaw(&r, menu);
+            const bool files = TunaSS_FileSelect();
+            static bool wasFiles = false;
+            if (files != wasFiles) {
+                std::fprintf(stderr, "[ss-pad] menu relativo Galaxy 2 selector=%d\n", int(files));
+                wasFiles = files;
+                if (files) {
+                    n.mode = Mode::Auto;
+                    g.charging = false;
+                    g.chargeMag = 0;
+                    g.shake = 0;
+                    g.consumed = 0;
+                }
+            }
+            const bool natural = g.modo == Espada::Natural;
+            TunaSS_ReadRaw(&r, files || (natural && (n.mode == Mode::Menu || n.mode == Mode::Auto)));
             V3 rot{}, acc{}, fsAcc{};
-            const uint32_t hold = g.modo == Espada::Natural
-                ? NaturalStep(r, ReadPlayer(ctx->gpr[13]), rot, acc, fsAcc)
-                : StepLocked(r, rot, acc, fsAcc);
+            uint32_t hold;
+            if (files) {
+                // Solo mientras el juego tiene enlazado el selector. Un actor
+                // de la escena de fondo no debe activar la cámara ni la espada.
+                hold = NaturalStep(r, {}, rot, acc, fsAcc, true);
+            } else if (natural) {
+                hold = NaturalStep(r, ReadPlayer(ctx->gpr[13]), rot, acc, fsAcc);
+            } else {
+                if (n.mode == Mode::Menu) {
+                    n.mode = Mode::Auto;
+                    g.yaw = g.pitch = g.posX = g.posY = 0;
+                }
+                hold = StepLocked(r, rot, acc, fsAcc);
+            }
             WriteSampleLocked(samples, hold, rot, acc, fsAcc, r.lx, r.ly);
         }
     }

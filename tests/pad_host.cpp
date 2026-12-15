@@ -70,7 +70,11 @@ int main() {
     TunaSS_CaptureRawLocked(nullptr);
     now+=1499; TunaSS_CaptureRawLocked(nullptr); assert(quits==0);
     now++; TunaSS_CaptureRawLocked(nullptr); TunaSS_CaptureRawLocked(nullptr); assert(quits==1);
-    if (!natural) return 0;
+    if (!natural) {
+        TunaSS_ReadRaw(&out,true);
+        assert(out.ms==now);
+        return 0;
+    }
     ssInputs={};
     SDL_Event e{};
     e.type=SDL_CONTROLLERAXISMOTION;

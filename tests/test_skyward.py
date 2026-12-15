@@ -783,6 +783,9 @@ class Skyward(unittest.TestCase):
             with open(slots, "w") as fh:
                 json.dump({"ventana": ["81800000", "82400000"], "codigo_hasta": "81F8B810",
                            "datos_hasta": "8210972C", "modulos": [
+                               {"nombre": "d_lyt_file_select", "id": 27, "prolog": "81800200", "epilog": "0",
+                                "unresolved": "0", "secciones": [
+                                    {"indice": 1, "dir": "81800200", "tam": 64, "tipo": "codigo"}]},
                                {"nombre": "d_a_bNP", "id": 9, "prolog": "81800020", "epilog": "81800040",
                                 "unresolved": "81800060", "secciones": [
                                     {"indice": 1, "dir": "81800000", "tam": 128, "tipo": "codigo"},
@@ -862,12 +865,19 @@ class Skyward(unittest.TestCase):
                 r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub, src],
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
+                # Ejecutar los enlaces reales contra los tres módulos sintéticos.
+                probe = os.path.join(tmp, "probe")
+                subprocess.run([cxx, "-std=c++20", "-Wall", "-Werror", "-I", stub,
+                                "-I", os.path.dirname(src), os.path.join(ROOT, "tests/selector_host.cpp"),
+                                "-o", probe], check=True)
+                subprocess.run([probe], check=True, timeout=10)
                 ss = os.path.join(out, "src/hle/os/tuna_ss_skyward-soup01.cpp")
                 r = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Werror", "-I", stub,
                                     "-I", os.path.join(out, "include"), ss],
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 inc = read_text(os.path.join(out, "src/hle/os/tuna_rel_skyward-soup01.inc"))
+                self.assertIn("kFileSelectId = 27u;", inc)
                 self.assertLess(inc.index("// d_a_aNP"), inc.index("// d_a_bNP"))   # ordenados por id
 
 

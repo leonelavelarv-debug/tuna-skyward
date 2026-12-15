@@ -21,6 +21,8 @@ struct Memory {
     static void Write32(uint32_t addr, uint32_t value) { words[addr / 4] = value; }
     static void Write8(uint32_t, uint8_t) {}
 };
+static bool filesOpen = false;
+extern "C" bool TunaSS_FileSelect() { return filesOpen; }
 static int reads = 0;
 static TunaSSRaw raw{};
 extern "C" void TunaSS_ReadRaw(TunaSSRaw* out, bool) { ++reads; *out = raw; }
