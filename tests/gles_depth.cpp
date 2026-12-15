@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include "gl_shadergen.h"
@@ -105,6 +106,104 @@ void main() {
     puts("OK: OR RGB8 conserva el color y la máscara responde a tres profundidades");
 }
 
+// El mismo piso y la misma cámara. Movemos solo el borde que queda fuera
+// de la imagen. Con Z/W interpolado por segunda vez se vuelve blanco.
+static void testFloor(bool dataTextures) {
+    gpu::gVsDataTextures = dataTextures;
+    gpu::ShaderUid uid{};
+    uid.fogSel = 4;  // perspectiva lineal
+    uid.alphaFunc = 0x3f;
+    uid.numTevStages = 1;
+    uid.tevColor[0] = 0x08ffff;  // negro
+    uid.tevAlpha[0] = 0x08fff0;
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, shader(GL_VERTEX_SHADER, gpu::genVertexShader(uid).c_str()));
+    glAttachShader(prog, shader(GL_FRAGMENT_SHADER, gpu::genFragmentShader(uid).c_str()));
+    glLinkProgram(prog);
+    GLint ok;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    assert(ok);
+    glUseProgram(prog);
+
+    // y = -1, W = -z, Z de ventana = 1 - 1/W. Niebla blanca de W=2 a W=6.
+    struct State {
+        gpu::LightState light;
+        gpu::ProjState proj;
+        gpu::PixelState pix;
+    } s{};
+    s.proj.proj[0][0] = s.proj.proj[1][1] = 1;
+    s.proj.proj[2][3] = s.proj.proj[3][2] = -1;
+    s.proj.depthParams[0] = s.proj.depthParams[1] = 16777215;
+    std::fill_n(s.pix.fogColor, 3, 1.f);
+    s.pix.fogParams[0] = 0.25f;
+    s.pix.fogParams[1] = 0.5f;
+    s.pix.fogParams[2] = 16777215;
+    const float rows[][4] = {{1,0,0,0}, {0,1,0,0}, {0,0,1,0}};
+    uint32_t rec[gpu::kRecWords]{}, ordinals[3]{};
+    rec[gpu::kRecProj] = offsetof(State, proj) / 16;
+    rec[gpu::kRecPixel] = offsetof(State, pix) / 16;
+    gpu::EyeBlock eye{};
+    auto bind = [](GLenum target, GLuint index, const auto& data) {
+        GLuint buffer;
+        glGenBuffers(1, &buffer);
+        glBindBuffer(target, buffer);
+        glBufferData(target, sizeof(data), &data, GL_STATIC_DRAW);
+        glBindBufferBase(target, index, buffer);
+    };
+    bind(GL_SHADER_STORAGE_BUFFER, 2, s);
+    if (dataTextures) {
+        // Ruta del vertex shader en la Mali-G31. Los datos caben en una fila.
+        auto upload = [](int unit, GLenum fmt, const auto& data) {
+            const bool rgba = fmt == GL_RGBA32F;
+            GLuint tex;
+            glGenTextures(1, &tex);
+            glActiveTexture(GL_TEXTURE0 + unit);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexImage2D(GL_TEXTURE_2D, 0, fmt, sizeof(data) / (rgba ? 16 : 4), 1, 0,
+                         rgba ? GL_RGBA : GL_RED_INTEGER, rgba ? GL_FLOAT : GL_UNSIGNED_INT, &data);
+        };
+        upload(8, GL_RGBA32F, rows);
+        upload(9, GL_R32UI, rec);
+        upload(10, GL_RGBA32F, s);
+        upload(11, GL_R32UI, ordinals);
+    } else {
+        bind(GL_SHADER_STORAGE_BUFFER, 0, rows);
+        bind(GL_SHADER_STORAGE_BUFFER, 1, rec);
+        bind(GL_SHADER_STORAGE_BUFFER, 3, ordinals);
+    }
+    bind(GL_UNIFORM_BUFFER, 2, eye);
+    GLuint vbo;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glClearColor(1, 0, 1, 1);
+    int worst = 0;
+    for (float w : {-0.5f, -0.01f, 0.f, 0.01f, 0.5f, 1.f}) {
+        const float floor[][3] = {{-12,-1,-w}, {12,-1,-w}, {0,-1,-8}};
+        glBufferData(GL_ARRAY_BUFFER, sizeof(floor), floor, GL_STREAM_DRAW);
+        // Centrar en el único píxel del FBO tres muestras a W=4/3, 4 y 20/3.
+        for (int y : {2, 7, 8}) {
+            glViewport(0, -y, 1, 20);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            Pixel out{};
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out.data());
+            assert(glGetError() == GL_NO_ERROR);
+            const int expected = y == 2 ? 0 : y == 7 ? 128 : 255;
+            for (int i = 0; i < 3; ++i)
+                worst = std::max(worst, std::abs(out[i] - expected));
+            if (std::abs(out[0] - expected) > 1)
+                std::fprintf(stderr, "W=%g fila=%d niebla=%d esperada=%d\n", w, y, out[0], expected);
+        }
+    }
+    assert(worst <= 1);
+    printf("OK: niebla del suelo (%s) en 18 muestras, error máximo %d/255\n",
+           dataTextures ? "texelFetch" : "SSBO", worst);
+}
+
 int main() {
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     assert(eglInitialize(display, nullptr, nullptr));
@@ -168,4 +267,6 @@ int main() {
     assert(sample(mode, 0) == Pixel({12,34,56,255}));
     printf("OK: 42 muestras Z, error máximo %d/16777215 y dos copias de color\n", maxError);
     testDof(t[0]);
+    testFloor(false);
+    testFloor(true);
 }

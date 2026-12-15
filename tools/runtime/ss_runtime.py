@@ -536,8 +536,14 @@ GX_SHADER_EDITS = {
         (r'        o.w("  {\n    float zc = floor(clamp(v_gxz, 0.0, 1.0) * 16777215.0);\n");',
          r"""        if (u.zTex)
             o.w("  {\n    float zc = round(gl_FragDepth * 16777215.0);\n");
-        else
-            o.w("  {\n    float zc = floor(clamp(v_gxz, 0.0, 1.0) * 16777215.0);\n");""", "niebla tras Z texture"),
+        else {
+            // v_gxz ya incluye la división por W. Interpolarlo con perspectiva
+            // vuelve a ponderar por 1/W y puede blanquear el suelo
+            // cuando un vértice queda detrás de la cámara. Solo en VR la
+            // cámara de la niebla difiere de la que rasteriza el triángulo.
+            o.w("  {\n    highp float zFog = vrFlags.x == 1 ? v_gxz : gl_FragCoord.z;\n");
+            o.w("    float zc = floor(clamp(zFog, 0.0, 1.0) * 16777215.0);\n");
+        }""", "niebla por fragmento y profundidad de Z texture"),
         (r'    o.w("  o_color = clamp(outc, 0.0, 1.0);\n");',
          r"""    o.w("  o_color = clamp(outc, 0.0, 1.0);\n");
     if (u.logicOr8) {

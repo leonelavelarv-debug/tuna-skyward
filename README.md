@@ -80,6 +80,19 @@ clics al juego. Comprueba el cielo a ambos lados del logotipo y al
 abrir el menú. Para medir los FPS, vuelve a arrancar con la depuración
 desactivada y espera a que se carguen los shaders.
 
+### Triángulos claros en el suelo
+
+La niebla de la vista normal toma la profundidad de cada fragmento
+(`gl_FragCoord.z`). Interpolar la profundidad ya dividida por W podía
+cubrir un triángulo entero con el color de la niebla al cruzar la cámara.
+Los efectos que escriben Z siguen usando `gl_FragDepth`.
+
+`bash scripts/test_gles.sh` comprueba un piso con seis posiciones del
+borde cercano y tres distancias, tanto con SSBO como con la ruta de
+texturas de datos de la Mali. En la consola, camina desde la chimenea
+hacia la mesa y vuelve junto a la pared. Comprueba que se vea el piso
+entre las piedras y que la niebla a distancia se conserve.
+
 ### Comprobación en la RG35XX H
 
 1. Arranca dos veces con el disco europeo extraído. Verifica que carga la
