@@ -18,6 +18,7 @@
 # Sale: <tuna-kart>/build-skyward-aarch64/tunaskyward (+ sus archivos).
 # Después (PowerShell): scripts\desplegar_knulli.ps1
 set -euo pipefail
+SKYROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JUEGO="${JUEGO:-SOUP01}"
 WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
 WS="$(cd "$WS" && pwd)"
@@ -60,7 +61,7 @@ echo "== compilando Skyward Sword para la RG35XX H; emulando ARM la primera vez 
 date
 # Tuna Kart se monta en la misma ruta que en WSL: el manifiesto de la
 # traducción trae rutas absolutas.
-docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -w "$WS" \
+docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -v "$SKYROOT/tools/ayuda:/ayuda:ro" -w "$WS" \
   -e WS="$WS" -e ROOT="$ROOT" -e RT="$RT" -e GEN="$GEN" -e GXDIR="$GXDIR" -e SALIDA="$SALIDA" \
   -e JOBS="${JOBS:-}" -e SHARD_JOBS="${SHARD_JOBS:-}" "$IMG" bash -c '
   set -eo pipefail
@@ -92,11 +93,14 @@ docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -w "$WS
   BIN=$(find /build -maxdepth 2 -type f -name WiiCompiled -print -quit)
   [ -s "$BIN" ] || { echo "La compilación no produjo WiiCompiled"; exit 1; }
   D=$(dirname "$BIN")
+  mkdir -p "$O/ayuda-mpls"
+  clang-18 -std=c11 -Os -mcpu=cortex-a53 /ayuda/visor.c -o "$O/ayuda-mpls/visor" -ldl
   cp "$BIN" "$O/tunaskyward"   # con símbolos: los informes de cierre los usan
   for f in dsp_coef.bin cacert.pem; do [ -f "$D/$f" ] && cp "$D/$f" "$O/"; done
   [ -d "$D/wii_bootstrap" ] && rm -rf "$O/wii_bootstrap" && cp -r "$D/wii_bootstrap" "$O/"
   file "$O/tunaskyward" 2>/dev/null || true
   echo "listo: $SALIDA/tunaskyward ($(du -h "$O/tunaskyward" | cut -f1))"
 '
+python3 "$SKYROOT/tools/ayuda/paginas.py" "$ROOT/$SALIDA/ayuda-mpls"
 date
 echo "para copiarlo a la consola (PowerShell, desde C:\\tuna-skyward): powershell -ExecutionPolicy Bypass -File scripts\\desplegar_knulli.ps1"

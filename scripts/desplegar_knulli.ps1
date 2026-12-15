@@ -46,6 +46,10 @@ if ($Datos) {
 Copy-Item -Recurse -Force "$root\packaging\portmaster\tunaskyward\*" $dst
 Write-Host "Juego: tunaskyward ($([math]::Round((Get-Item $bin).Length/1MB,1)) MB)"
 Copy-Item $bin "$dst\tunaskyward" -Force
+if (Test-Path "$build\ayuda-mpls\visor") {
+  New-Item -ItemType Directory -Force "$dst\ayuda-mpls" | Out-Null
+  Copy-Item -Force "$build\ayuda-mpls\*" "$dst\ayuda-mpls"
+}
 foreach ($f in "dsp_coef.bin", "cacert.pem") {
   if (Test-Path "$build\$f") { Copy-Item "$build\$f" $dst -Force } else { Write-Warning "Falta $build\$f" }
 }

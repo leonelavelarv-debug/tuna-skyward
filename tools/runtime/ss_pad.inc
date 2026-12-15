@@ -16,9 +16,20 @@ static bool SSDebugButtons() {
     return enabled;
 }
 
-// SDL nombra por posición. El perfil natural usa las letras físicas de la RG35XX H.
+// SDL2 usa posiciones Xbox. Una elección explícita manda sobre el ajuste
+// antiguo para evitar que el lanzador y el runtime inviertan dos veces.
+static bool SSNintendoLayout() {
+    static const int layout = [] {
+        const char* p = std::getenv("TUNA_PAD_LAYOUT");
+        if (p && std::strcmp(p,"nintendo")==0) return 1;
+        if (p && std::strcmp(p,"xbox")==0) return 0;
+        return -1;
+    }();
+    return layout >= 0 ? layout == 1 : (g_swapAB != SSNaturalPad());
+}
+
 static uint32_t SSPadBit(int button) {
-    const bool swap = g_swapAB != SSNaturalPad();
+    const bool swap = SSNintendoLayout();
     switch (button) {
     case SDL_CONTROLLER_BUTTON_A: return swap ? kTunaSSEast : kTunaSSSouth;
     case SDL_CONTROLLER_BUTTON_B: return swap ? kTunaSSSouth : kTunaSSEast;

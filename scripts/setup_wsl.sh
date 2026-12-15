@@ -2,7 +2,7 @@
 # Prepara Ubuntu (WSL) para Tuna Skyward.
 set -e
 sudo apt-get update
-sudo apt-get install -y python3 python3-numpy python3-pil ffmpeg git
+sudo apt-get install -y python3 python3-numpy python3-pil fonts-dejavu-core ffmpeg git
 # astcenc (texturas ASTC para la Mali): binario oficial de ARM
 if ! command -v astcenc >/dev/null; then
   sudo apt-get install -y curl unzip

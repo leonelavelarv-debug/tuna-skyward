@@ -8,7 +8,26 @@ TUNA_DEBUG=0
 TUNA_SS_TRAZA=1
 ```
 
-Para jugar sin registros adicionales quita la línea de traza. Para volver al comportamiento anterior usa `TUNA_SS_ESPADA=stick` o `botones`. En PC sigue activo `stick` por omisión. Los clics L3 y R3 del mando quedan reservados al depurador cuando está activo. Si SDL invierte A/B y X/Y en tu sistema, prueba `TUNA_PAD_SWAP_AB=1`.
+Para jugar sin registros adicionales quita la línea de traza. Para volver al comportamiento anterior usa `TUNA_SS_ESPADA=stick` o `botones`. En PC sigue activo `stick` por omisión. Los clics L3 y R3 del mando quedan reservados al depurador cuando está activo.
+
+## Botones Nintendo y Xbox
+
+En `tunaskyward/env.txt` usa una sola línea, `TUNA_PAD_LAYOUT=nintendo` o `TUNA_PAD_LAYOUT=xbox`, y vuelve a abrir el port. También puedes copiar el archivo `layout.txt` de una carpeta de `tunaskyward/perfiles` directamente a `tunaskyward/`. La opción de env.txt tiene prioridad. Sin selección explícita se mantiene la combinación anterior de perfil y TUNA_PAD_SWAP_AB. Con el perfil natural y sin inversión se usa Nintendo.
+
+| Acción en el perfil natural | Nintendo | Xbox |
+|---|---|---|
+| A para confirmar o correr | Derecha | Abajo |
+| B para cancelar | Abajo | Derecha |
+| X para rastrear | Arriba | Izquierda |
+| Y para el giro horizontal | Izquierda | Arriba |
+
+Usa la distribución física de tu mando. El ajuste se aplica al puerto 1, mantiene los sticks y gatillos y presupone que SDL2 identifica los botones por posición. El nombre del fabricante no determina el perfil. La guía de MotionPlus usa las mismas letras. El teclado de PC conserva sus teclas.
+
+## Ayuda de MotionPlus
+
+La opción de video de la pantalla de partida solicita otro programa de Wii. En KNULLI se abre una guía local del perfil natural. Avanza con A o derecha y retrocede con izquierda. B o el final de la guía reinician el port en el título. Select + Start durante la guía vuelve a KNULLI. En la PC, scripts/arrancar.sh vuelve al título una vez. El reproductor original de Wii no se ejecuta.
+
+El registro de arranque automático de MotionPlus no debe abrir la guía. En ejecutables nuevos solo la petición manual devuelve el código 86. El visor de compatibilidad también reconoce el aviso manual completo de versiones anteriores. El port procesa SIGTERM como un cierre normal. No se crea un guardado al salir. Si no hay visor, el ejecutable nuevo vuelve al título mediante el lanzador.
 
 ## Seleccionar partida y escribir el nombre
 
@@ -28,7 +47,7 @@ El perfil mantiene una posición 2D para los menús y la entrada del nombre. La 
 | Situación | Control físico | Respuesta virtual |
 |---|---|---|
 | Pantalla inicial, menús y objetos con mira | Derecho, R3, A o R2 | Desplazar puntero, centrar, confirmar. Al soltar el stick, el puntero permanece quieto. |
-| A pie | Izquierdo, A a la derecha, B abajo | Caminar, acción o carrera, cancelar u objeto B. |
+| A pie | Izquierdo, A, B | Caminar, acción o carrera, cancelar u objeto B. |
 | Cámara y defensa | L1, R1 | Z para centrar o fijar. Un impulso de Nunchuk por pulsación de R1. |
 | Combate | Derecho desde el centro, R3 | Un gesto al llegar al 78 % en una de ocho direcciones. Regresa al 25 % para repetir. R3 da una estocada. |
 | Postura | R2 + derecho | Movimiento continuo para círculos o carga. La postura elevada persiste al soltar si el juego ha indicado carga. |

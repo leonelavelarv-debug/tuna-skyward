@@ -31,6 +31,16 @@ echo "== arrancando $BIN (registro en $LOG; límite ${T} s; Ctrl+C para cortar)"
 t0=$(date +%s)
 rc=0
 (cd "$DIR" && timeout -k 5 "$T" "$BIN" > "$LOG" 2>&1) || rc=$?
+if [ "$rc" -eq 86 ]; then
+  echo "== Ayuda de MotionPlus solicitada. Consulta docs/CONTROLES.md. Se vuelve al título."
+  restante=$T
+  if [ "$T" != 0 ]; then
+    restante=$(( T - $(date +%s) + t0 ))
+    if [ "$restante" -le 0 ]; then exit 124; fi
+  fi
+  rc=0
+  (cd "$DIR" && timeout -k 5 "$restante" "$BIN" >> "$LOG" 2>&1) || rc=$?
+fi
 dur=$(( $(date +%s) - t0 ))
 if [ "$T" != "0" ] && [ "$rc" -eq 124 ]; then
   echo "== lo cortó el límite de tiempo (${dur} s de ${T} s)"

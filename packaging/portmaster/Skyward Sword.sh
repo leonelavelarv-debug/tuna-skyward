@@ -71,6 +71,32 @@ if [ -f "$GAMEDIR/env.txt" ]; then
   done < "$GAMEDIR/env.txt"
 fi
 
+# Las versiones anteriores del ejecutable solo entienden TUNA_PAD_SWAP_AB.
+# Natural parte de Nintendo y los perfiles clásicos parten de Xbox.
+layout="${TUNA_PAD_LAYOUT:-}"
+if [ -z "$layout" ] && [ -f "$GAMEDIR/layout.txt" ]; then
+  IFS= read -r layout < "$GAMEDIR/layout.txt" || true
+  layout="${layout%$'\r'}"
+fi
+case "${layout,,}" in
+  nintendo|xbox)
+    layout="${layout,,}"
+    if [[ "$TUNA_SS_ESPADA" = natural && "$layout" = nintendo ]] ||
+       [[ "$TUNA_SS_ESPADA" != natural && "$layout" = xbox ]]; then
+      export TUNA_PAD_SWAP_AB=0
+    else
+      export TUNA_PAD_SWAP_AB=1
+    fi ;;
+  *)
+    if [ -n "$layout" ]; then echo "TUNA_PAD_LAYOUT desconocido, usando el ajuste anterior"; fi
+    if [ "$TUNA_SS_ESPADA" = natural ]; then layout=nintendo; else layout=xbox; fi
+    if [[ -n "${TUNA_PAD_SWAP_AB:-}" && "$TUNA_PAD_SWAP_AB" != 0 ]]; then
+      if [ "$layout" = nintendo ]; then layout=xbox; else layout=nintendo; fi
+    fi ;;
+esac
+export TUNA_PAD_LAYOUT="$layout"
+echo "[tuna-ss] layout=$TUNA_PAD_LAYOUT modo=$TUNA_SS_ESPADA"
+
 # Varios núcleos pueden compartir la misma política de frecuencia.
 for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
   [ -w "$c" ] && read -r old < "$c" || continue
@@ -85,8 +111,36 @@ done
 # junto a la caché, en tunaskyward/Capturas (visible por Samba), no en /tmp.
 export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
 echo "--- ldd"; ldd "$BIN"
-echo "--- ejecutando"
-"$BIN"
-rc=$?
-echo "codigo de salida: $rc"
-exit "$rc"
+# El reproductor de Wii es otro ejecutable. En su lugar, mostrar la
+# ayuda local después de que el juego libere SDL, y volver al título.
+visor="$GAMEDIR/ayuda-mpls/visor"
+if [ -s "$visor" ]; then chmod +x "$visor" 2>/dev/null || true; fi
+ultimo=-100
+while true; do
+  echo "--- ejecutando"
+  rc=0
+  if [ -x "$visor" ]; then
+    "$visor" --juego "$BIN" || rc=$?
+  else
+    "$BIN" || rc=$?
+  fi
+  echo "codigo de salida: $rc"
+  if [ "$rc" -ne 86 ]; then exit "$rc"; fi
+  if (( SECONDS - ultimo < 10 )); then
+    fail_launch "Solicitud de ayuda repetida al arrancar. Se detiene para evitar un ciclo."
+  fi
+  estado=1
+  if [ -x "$visor" ]; then
+    estado=0
+    "$visor" --guia || estado=$?
+    if [ "$estado" -eq 130 ] || [ "$estado" -eq 143 ]; then exit 0; fi
+  fi
+  if [ "$estado" -ne 0 ]; then
+    echo "[ayuda] visor no disponible, se vuelve al título"
+    if command -v pm_message >/dev/null; then
+      pm_message "MotionPlus es virtual. Volviendo al título..." || true
+    fi
+  fi
+  echo "[ayuda] reiniciando solo el juego"
+  ultimo=$SECONDS
+done

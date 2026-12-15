@@ -158,4 +158,80 @@ class Regresiones(unittest.TestCase):
             for debug in ["0", "1"]:
                 with self.subTest(mode=mode, debug=debug):
                     env = dict(os.environ, TUNA_DEBUG=debug, TUNA_SS_ESPADA=mode)
-                    subprocess.run([self.tmp / "pad"], cwd=self.tmp, env=env, check=True, timeout=10)
+                    for layout in ["", "nintendo", "xbox", "incorrecto"]:
+                        env["TUNA_PAD_LAYOUT"] = layout
+                        subprocess.run([self.tmp / "pad"], cwd=self.tmp, env=env, check=True, timeout=10)
+
+    def test_layout_lanzador(self):
+        self.preparar_port()
+        self.bin.write_text('#!/bin/bash\necho "$TUNA_PAD_LAYOUT ${TUNA_PAD_SWAP_AB:-0}" > layout-real\n')
+        for mode in ['natural', 'stick', 'botones']:
+            for profile in ['nintendo','xbox']:
+                for swap in ['0','1']:
+                    env = dict(self.env, TUNA_SS_ESPADA=mode, TUNA_PAD_LAYOUT=profile, TUNA_PAD_SWAP_AB=swap)
+                    subprocess.run(['bash', self.launcher], env=env, check=True)
+                    expected = int((mode == 'natural') != (profile == 'nintendo'))
+                    self.assertEqual((self.game/'layout-real').read_text().strip(), f'{profile} {expected}')
+        env = dict(self.env,TUNA_SS_ESPADA='natural',TUNA_PAD_LAYOUT='',TUNA_PAD_SWAP_AB='1')
+        subprocess.run(['bash', self.launcher], env=env, check=True)
+        self.assertEqual((self.game/'layout-real').read_text().strip(),'xbox 1')
+        (self.game/'layout.txt').write_bytes(b'Nintendo\r\n')
+        subprocess.run(['bash', self.launcher], env=env, check=True)
+        self.assertEqual((self.game/'layout-real').read_text().strip(),'nintendo 0')
+        (self.game/'env.txt').write_text('TUNA_PAD_LAYOUT=xbox\n')
+        subprocess.run(['bash', self.launcher], env=env, check=True)
+        self.assertEqual((self.game/'layout-real').read_text().strip(),'xbox 1')
+
+    @unittest.skipUnless(shutil.which("gcc") and sys.platform.startswith("linux"), "se necesita gcc en Linux")
+    def test_ayuda_compatibilidad(self):
+        self.preparar_port()
+        path = self.game/'ayuda-mpls'
+        path.mkdir()
+        visor=path/'visor'
+        subprocess.run(['gcc','-std=c11','-Wall','-Wextra','-Werror',ROOT/'tools/ayuda/visor.c','-ldl','-o',visor],check=True)
+        marker='[tuna-ss] Mpls::forceLaunchMovie: el video de MotionPlus no está en el port'
+        self.bin.write_text('#!/bin/bash\ntrap "exit 0" TERM\n'
+                            f'printf "%s" "{marker[:24]}" >&2\nsleep .1\nprintf "%s\\n" "{marker[24:]}" >&2\n'
+                            'while true; do sleep .05; done\n')
+        run = lambda: subprocess.run([visor,'--juego',self.bin],capture_output=True,timeout=5)
+        got=run()
+        self.assertEqual(got.returncode,86,got.stderr)
+        self.bin.write_text(f'#!/bin/bash\necho "otro {marker}" >&2\necho "Mpls::tryLaunchMovie" >&2\nexit 37\n')
+        self.assertEqual(run().returncode,37)
+        self.bin.write_text('#!/bin/bash\nexit 86\n')
+        self.assertEqual(run().returncode,86)
+        self.bin.write_text('#!/bin/bash\nexit 0\n')
+        self.assertEqual(run().returncode,0)
+
+    def test_ayuda_retorno(self):
+        self.preparar_port()
+        folder = self.game/'ayuda-mpls'
+        folder.mkdir()
+        visor = folder/'visor'
+        visor.write_text('#!/bin/bash\nif [ "$1" = --juego ]; then exec "$2"; fi\necho guia >> acciones\nexit "${GUIA_RC:-0}"\n')
+        visor.chmod(0o755)
+        self.bin.write_text('#!/bin/bash\nif [ -f acciones ]; then echo titulo >> acciones; exit 0; fi\necho inicio > acciones\nexit 86\n')
+        acciones = self.game/'acciones'
+        subprocess.run(['bash',self.launcher],env=self.env,timeout=5,check=True)
+        self.assertEqual(acciones.read_text().splitlines(),['inicio','guia','titulo'])
+        acciones.unlink()
+        subprocess.run(['bash',self.launcher],env=dict(self.env,GUIA_RC='130'),timeout=5,check=True)
+        self.assertEqual(acciones.read_text().splitlines(),['inicio','guia'])
+        acciones.unlink()
+        visor.unlink()
+        subprocess.run(['bash',self.launcher],env=self.env,timeout=5,check=True)
+        self.assertEqual(acciones.read_text().splitlines(),['inicio','titulo'])
+        self.bin.write_text('#!/bin/bash\nexit 86\n')
+        run = subprocess.run(['bash',self.launcher],env=self.env,timeout=5)
+        self.assertEqual(run.returncode,1)
+
+    @unittest.skipUnless(CXX, "se necesita compilador C++")
+    def test_salida_manual_mpls(self):
+        funcs=ss_runtime.SS_FUNCS
+        prefix='#include <cstdio>\n#include <cstdlib>\nint main(){void* ctx=nullptr;\n'
+        for func,expected in [('tryLaunchMovie__4MplsFv',0),('forceLaunchMovie__4MplsFv',86)]:
+            src=self.tmp/'ayuda.cpp'
+            src.write_text(prefix+funcs[func][1]+'\nreturn 0;}\n')
+            subprocess.run([CXX,'-std=c++20',src,'-o',self.tmp/'ayuda'],check=True)
+            run=subprocess.run([self.tmp/'ayuda'],capture_output=True,timeout=2)
+            self.assertEqual(run.returncode,expected)

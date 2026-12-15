@@ -998,7 +998,7 @@ SS_CPP = r"""// Generado por tuna-skyward/tools/runtime/ss_runtime.py: no editar
 // dice que la consola nunca vio el video de Wii MotionPlus, el juego hace
 // OSExecl("/sys/mpls_movie/player.dol"). Eso apaga los dispositivos y espera
 // a que lo haga IOS, que aquí no existe: el hilo del juego se queda girando
-// en __OSShutdownDevices para siempre. En el port no hay video ni reinicio.
+// en __OSShutdownDevices para siempre. El lanzador gestiona la ayuda manual con el código 86.
 #include "hle_stubs.h"
 #include "memory.h"
 #include "ppc_runtime.h"
@@ -1033,9 +1033,11 @@ SS_FUNCS = {
     "tryLaunchMovie__4MplsFv": ("TunaSS_MplsTryLaunchMovie",
                                 "(void)ctx;\n    std::fprintf(stderr, \"[tuna-ss] Mpls::tryLaunchMovie: sin video de "
                                 "MotionPlus, sigue el arranque\\n\");"),
+    # El menú ya se fundió a negro y no espera que vuelva la llamada.
+    # Mismo cierre sin destructores que TunaEvents_ExitNow, con código propio.
     "forceLaunchMovie__4MplsFv": ("TunaSS_MplsForceLaunchMovie",
-                                  "(void)ctx;\n    std::fprintf(stderr, \"[tuna-ss] Mpls::forceLaunchMovie: el video "
-                                  "de MotionPlus no está en el port\\n\");"),
+                                  "(void)ctx;\n    std::fprintf(stderr, \"[tuna-ss] ayuda MotionPlus solicitada (86)\\n\");\n"
+                                  "    std::fflush(stderr);\n    std::_Exit(86);"),
     "OSExecl": ("TunaSS_OSExecl",
                 "std::fprintf(stderr, \"[tuna-ss] OSExecl(\\\"%s\\\"): el port no puede arrancar otro programa; "
                 "se cierra en vez de quedarse colgado\\n\", GuestString(ctx->gpr[3]).c_str());\n"
@@ -1316,6 +1318,8 @@ def main(argv=None):
             raise SystemExit("Falta la sustitución de arranque de MotionPlus. Runtime anterior intacto.")
         print("AVISO: ni Mpls::tryLaunchMovie ni SCGetMplsMoviePlay tienen sustitución: el arranque "
               "se colgará en OSExecl (video de MotionPlus)")
+    if not any(n == "forceLaunchMovie__4MplsFv" and v[:1].isdigit() for n, v in ss_hle):
+        print("AVISO: sin dirección confirmada del video manual de MotionPlus. No se modifica ninguna dirección dudosa.")
     pending = [g for g in gaddrs if not hle_remap.MKW_ONLY.search(g["file"]) and g.get("clase") != "único"]
     real = [g for g in pending if not g.get("clase", "").startswith("MKW")]
     md = ["# runtime-%s: WiiCompiled llevado a Skyward Sword (%s)" % (pid, a.juego), "",

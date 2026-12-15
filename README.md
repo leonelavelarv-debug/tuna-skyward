@@ -154,6 +154,8 @@ El lanzador de la RG35XX H usa **natural** por omisión. El stick derecho cambia
 
 Consulta la [guía de controles, atajos y pruebas de SOUP01](docs/CONTROLES.md). La detección aún requiere validación en consola.
 
+En env.txt, elige `TUNA_PAD_LAYOUT=nintendo` o `TUNA_PAD_LAYOUT=xbox`. En KNULLI, la opción del video MotionPlus abre una guía del perfil natural y al terminar reinicia el port en el título. La guía sustituye al reproductor externo de Wii y se compila junto con el port. La preparación de las láminas requiere Python con Pillow y las fuentes DejaVu en WSL.
+
 ### Perfil clásico stick (predeterminado en PC)
 
 | Wii | Mando (RG35XX H / Xbox) | Teclado |

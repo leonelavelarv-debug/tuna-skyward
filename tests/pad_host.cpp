@@ -46,15 +46,21 @@ void SDL_Log(const char*) {}
 
 int main() {
     const bool natural = !std::strcmp(std::getenv("TUNA_SS_ESPADA"),"natural");
+    const char* profile=std::getenv("TUNA_PAD_LAYOUT");
+    const bool named=profile && (!std::strcmp(profile,"nintendo") || !std::strcmp(profile,"xbox"));
+    const bool nin=named ? !std::strcmp(profile,"nintendo") : natural;
     const bool debug = !std::strcmp(std::getenv("TUNA_DEBUG"),"1");
     buttons[SDL_CONTROLLER_BUTTON_A]=buttons[SDL_CONTROLLER_BUTTON_RIGHTSTICK]=1;
     buttons[SDL_CONTROLLER_BUTTON_LEFTSTICK]=1;
     TunaSS_CaptureRawLocked(&pad);
     TunaSSRaw out{};
     TunaSS_ReadRaw(&out);
-    assert(out.buttons == ((natural?kTunaSSEast:kTunaSSSouth) | (debug?0:(kTunaSSRStick|kTunaSSLStick))));
+    assert(out.buttons == ((nin?kTunaSSEast:kTunaSSSouth) | (debug?0:(kTunaSSRStick|kTunaSSLStick))));
+    assert(SSPadBit(SDL_CONTROLLER_BUTTON_B)==(nin?kTunaSSSouth:kTunaSSEast));
+    assert(SSPadBit(SDL_CONTROLLER_BUTTON_X)==(nin?kTunaSSNorth:kTunaSSWest));
+    assert(SSPadBit(SDL_CONTROLLER_BUTTON_Y)==(nin?kTunaSSWest:kTunaSSNorth));
     g_swapAB = true;
-    assert(SSPadBit(SDL_CONTROLLER_BUTTON_B)==(natural?kTunaSSEast:kTunaSSSouth));
+    assert(SSPadBit(SDL_CONTROLLER_BUTTON_B)==((named ? nin : !natural)?kTunaSSSouth:kTunaSSEast));
     g_swapAB = false;
     keys[SDL_SCANCODE_E]=keys[SDL_SCANCODE_W]=1;
     TunaSS_CaptureRawLocked(nullptr);
@@ -85,7 +91,7 @@ int main() {
     e.common.timestamp=now;
     e.caxis={7,SDL_CONTROLLER_AXIS_RIGHTX,32767}; SSEventLocked(e);
     e.type=SDL_CONTROLLERBUTTONDOWN;
-    e.cbutton={7,SDL_CONTROLLER_BUTTON_B}; SSEventLocked(e);
+    e.cbutton={7,nin ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A}; SSEventLocked(e);
     e.type=SDL_CONTROLLERBUTTONUP; SSEventLocked(e);
     e.type=SDL_CONTROLLERAXISMOTION;
     e.caxis={7,SDL_CONTROLLER_AXIS_RIGHTX,0}; SSEventLocked(e);
@@ -97,7 +103,7 @@ int main() {
     TunaSS_ReadRaw(&out,true);
     assert(out.rx==0 && !ssInputs.size);
     e.type=SDL_CONTROLLERBUTTONDOWN;
-    e.cbutton={7,SDL_CONTROLLER_BUTTON_B}; SSEventLocked(e);
+    e.cbutton={7,nin ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A}; SSEventLocked(e);
     e.type=SDL_CONTROLLERBUTTONUP; SSEventLocked(e);
     TunaSS_ReadRaw(&out); assert(out.buttons==kTunaSSSouth);
     TunaSS_ReadRaw(&out); assert(!out.buttons);
