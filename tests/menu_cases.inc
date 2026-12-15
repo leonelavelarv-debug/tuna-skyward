@@ -28,17 +28,35 @@ void MenuCases() {
         std::memcpy(&value,&words[1+offset/4],4);
         return value;
     };
+    // Reproyección independiente de la dirección recibida por el juego.
+    auto checkPointer = [&](float x, float y) {
+        constexpr float angle = 0x1200 * (2*kPi/65536.f);
+        const float zx=field(kMplsZ), zy=field(kMplsZ+4), zz=field(kMplsZ+8);
+        const float d=std::max(zz,std::cos(angle));
+        assert(std::fabs(zx*zx+zy*zy+zz*zz-1.f)<2e-6f);
+        assert(std::fabs(x-field(kPos))<2e-6f && std::fabs(y-field(kPos+4))<2e-6f);
+        assert(std::fabs(std::atan2(-zx,d)/angle-x)<2e-6f);
+        assert(std::fabs(std::atan2(-zy,d)/angle-y)<2e-6f);
+    };
     read(0);
     for (int i=0;i<40;++i) read(16,.21f,-.14f);
     assert(n.mode==Mode::Menu && !g.yaw && !g.pitch);
-    for (int i=0;i<10;++i) read(10,1,.11f);
-    float tap = -g.yaw;
-    assert(tap>.011f && tap<=.0121f && g.pitch==0);
-    for (int i=0;i<20;++i) read(0,1,.11f);
-    assert(g.yaw==-tap && field(kSpeed)==0);
+    // Misma distancia ante la misma inclinación y tiempo. Sin aceleración
+    // al mantener el stick ni avance extra en lecturas con el mismo reloj.
+    for (int i=0;i<10;++i) read(10,1);
+    checkPointer(.24f,0);
+    for (int i=0;i<20;++i) read(0,1);
+    checkPointer(.24f,0);
+    assert(field(kSpeed)==0);
+    for (int i=0;i<5;++i) read(20,1);
+    checkPointer(.48f,0);
     read(20);
-    for (int i=0;i<4;++i) read(25,1);
-    assert(std::fabs(g.yaw+tap+.012f)<1e-6f);
+    read(20,-1);
+    checkPointer(.432f,0);
+    read(20,.63f);
+    checkPointer(.456f,0);
+    read(10,1,.11f);
+    assert(field(kPos+4)==0);
     float x = field(kPos), y = field(kPos+4);
     assert(read(33,-1,1,kTunaSSSouth)==kWA);
     assert(words[2]==kWA && field(kPos)==x && field(kPos+4)==y);
@@ -54,18 +72,42 @@ void MenuCases() {
     assert(!g.yaw && !g.pitch && !g.sw.len);
     read(20);
     for (int i=0;i<10;++i) read(10,1,0,kTunaSSRShoulder);
-    assert(-g.yaw<tap*.60f && -g.yaw>.006f && field(kFsAcc)==0);
-    for (int i=0;i<30;++i) read(20,1);
-    float before = g.yaw;
+    checkPointer(.016f,0);
+    assert(field(kFsAcc)==0);
     read(800,1);
-    assert(before-g.yaw<.0211f && before-g.yaw>.0209f);
-    before = g.yaw;
-    read(20,-1);
-    assert(g.yaw>before && g.yaw-before<.0025f);
+    checkPointer(.066f,0);
     read(15,0,0,kTunaSSRStick);
-    for (int i=0;i<60;++i) read(33,1,1);
-    assert(g.yaw<-.43f && g.pitch>.43f);
-    assert(field(kPos)<=1.f && field(kPos+4)>=-1.f);
+    checkPointer(0,0);
+    assert(!field(kMplsRot) && !field(kMplsRot+4));
+
+    // Recorrer filas completas del teclado desde un borde al contrario.
+    for (int row=-4;row<=4;++row) {
+        read(15,0,0,kTunaSSRStick);
+        for (int i=0;i<5*std::abs(row);++i) read(40,0,row<0?1.f:-1.f);
+        const float expectedY = row*.25f;
+        for (int i=0;i<20;++i) read(40,-1);
+        checkPointer(-1,expectedY);
+        for (int i=1;i<=40;++i) {
+            read(40,1);
+            checkPointer(-1.f+i*.05f,expectedY);
+        }
+        read(40,1);
+        checkPointer(1,expectedY);
+        assert(field(kSpeed)==0);
+        read(40,-1);
+        checkPointer(.95f,expectedY);
+        read(40,0,0,kTunaSSRStick);
+        assert(!field(kMplsRot) && !field(kMplsRot+4));
+    }
+    // Comprobar una diagonal circular, inversión y pulsación simultánea.
+    read(20,1,1);
+    checkPointer(.048f/std::sqrt(2.f),-.048f/std::sqrt(2.f));
+    read(20,-1,-1);
+    checkPointer(0,0);
+    g.invX = g.invY = -1.f;
+    read(20,1,0);
+    checkPointer(-.048f,0);
+    g.invX = g.invY = 1.f;
     read(15,0,0,kTunaSSRStick);
     for (int i=0;i<20;++i) {
         read(33,0,0,0,0,.15f,-1);

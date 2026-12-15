@@ -91,8 +91,8 @@ Mode DetectMode(const PlayerView& p) {
 }
 
 struct MenuInput {
-    uint32_t last = 0, held = 0;
-    float dx = 0, dy = 0;
+    uint32_t last = 0;
+    float x = 0, y = 0; // coordenadas KPAD, derecha y abajo positivas
     bool clock = false, blocked = false, leftHeld = false;
 };
 
@@ -133,8 +133,22 @@ float SSMenuScale() {
     return end != s && !*end && v >= 30 && v <= 150 ? float(v)*.01f : 1.f;
 }
 
-// Pantallas de selección y teclado de nombre. Integrar el tiempo de SDL una
-// vez, aunque el juego pida varias muestras KPAD entre dos presentaciones.
+// La pantalla de nombre puede leer el puntero IR o la dirección MotionPlus.
+// Invertir la proyección de dPad::ex_c::fn_80056790 (ángulo inicial 0x1200).
+// Para un eje: atan2(-Z.x, max(Z.z, cos(a))) / a = x. El denominador
+// es común a ambos ejes, incluso cuando se limita cerca de las esquinas.
+void SSMenuOrientation(float x, float y) {
+    constexpr float a = (2.f*kPi/65536.f)*0x1200;
+    const float tx = std::tan(a*x), ty = std::tan(a*y);
+    const float d = std::max(std::cos(a), 1.f/std::sqrt(1.f+tx*tx+ty*ty));
+    const float zx = -tx*d, zy = -ty*d;
+    const float zz = std::sqrt(std::max(0.f,1.f-zx*zx-zy*zy));
+    g.yaw = std::atan2(zx,zz);
+    g.pitch = std::asin(zy);
+}
+
+// Puntero 2D del perfil natural. El tiempo de SDL se integra una sola vez,
+// aunque el juego pida varias muestras KPAD entre dos presentaciones.
 void SSMenuPoint(TunaSSRaw& r, uint32_t b, uint32_t down, uint32_t hold) {
     static const float scale = SSMenuScale();
     auto& m = n.menu;
@@ -143,7 +157,10 @@ void SSMenuPoint(TunaSSRaw& r, uint32_t b, uint32_t down, uint32_t hold) {
     m.clock = true;
     const bool confirm = (hold & (kWA|kWB)) != 0;
     const bool reset = (b & kTunaSSRStick) != 0;
-    if (down & kTunaSSRStick) g.yaw = g.pitch = 0;
+    if (down & kTunaSSRStick) {
+        m.x = m.y = 0;
+        g.yaw = g.pitch = 0;
+    }
 
     // La navegación nativa repite mientras el Nunchuk esté inclinado.
     // Dar un pulso cardinal por inclinación, sin transformar la cruceta.
@@ -161,26 +178,27 @@ void SSMenuPoint(TunaSSRaw& r, uint32_t b, uint32_t down, uint32_t hold) {
 
     float x = r.rx*g.invX, y = r.ry*g.invY;
     const float mag = std::sqrt(x*x+y*y);
-    if (mag <= .26f) m.blocked = false;
+    constexpr float deadzone = .26f;
+    if (mag <= deadzone) m.blocked = false;
     else if (confirm || reset || m.leftHeld) m.blocked = true;
-    if (n.neutral || confirm || reset || m.blocked || m.leftHeld || mag <= .26f) {
-        m.held = 0;
-        m.dx = m.dy = 0;
-        return;
-    }
-    // Sin inercia. Un toque o una inversión de dirección empieza despacio.
-    if (std::fabs(x) < .18f*std::fabs(y)) x = 0;
-    if (std::fabs(y) < .18f*std::fabs(x)) y = 0;
-    if (m.dx*x + m.dy*y <= 0) m.held = 0;
-    m.dx = x;
-    m.dy = y;
-    const float radius = (std::min(mag,1.f)-.26f)/.74f;
-    const float ramp = Clamp((float(m.held)-150.f)/300.f,0.f,1.f);
-    const float speed = (b & kTunaSSRShoulder) ? .065f : (.12f+.30f*ramp);
-    m.held = std::min<uint32_t>(m.held+dt,450u);
-    const float d = scale * speed * (.22f*radius + .78f*radius*radius) * (.001f*dt) / mag;
-    g.yaw = Clamp(g.yaw - x*d,-.59f,.59f);
-    g.pitch = Clamp(g.pitch + y*d*1.15f,-.445f,.445f);
+    if (n.neutral || confirm || reset || m.blocked || m.leftHeld || mag <= deadzone || !dt) return;
+
+    // Como en Galaxy para KNULLI: la inclinación controla la velocidad en
+    // pantalla. Sin aceleración temporal, rebote ni zona muerta en el borde.
+    const float radius = (std::min(1.f,mag)-deadzone)/(1.f-deadzone);
+    const float speed = (b & kTunaSSRShoulder) ? .16f : 2.4f;
+    // Limitar el salto tras un cuadro lento a un 2,5 % de la dimensión.
+    const float distance = scale * std::min(.05f, speed*(.001f*dt));
+    const float step = std::min(.05f, distance)*radius/mag;
+    // Evitar que el ruido transversal haga cambiar de fila al escribir.
+    if (std::fabs(x) < .15f*std::fabs(y)) x = 0;
+    if (std::fabs(y) < .15f*std::fabs(x)) y = 0;
+    const float nx = Clamp(m.x + x*step, -1.f, 1.f);
+    const float ny = Clamp(m.y - y*step, -1.f, 1.f);
+    if (nx == m.x && ny == m.y) return;
+    m.x = nx;
+    m.y = ny;
+    SSMenuOrientation(nx,ny);
 }
 void SSTrace(const PlayerView& p, Mode mode) {
     static const bool enabled = [] {
@@ -414,6 +432,8 @@ uint32_t NaturalStep(TunaSSRaw& r, const PlayerView& p, V3& rot, V3& acc, V3& fs
     if (n.shake) { fa.x = n.shake>2 ? 3.2f:-3.2f; --n.shake; }
     if (n.pulse) { a.y = (n.pulse>2 ? 4.f:-4.f)*n.impulse; --n.pulse; }
     rot = {-(g.pitch-pitch)/(2*kPi*kDt),(g.yaw-yaw)/(2*kPi*kDt),(g.roll-roll)/(2*kPi*kDt)};
+    // Recentrar el cursor no debe disparar un gesto lateral de dPadNav.
+    if (mode == Mode::Menu && (down & kTunaSSRStick)) rot = {};
     if (g.sw.len) {
         auto& s = g.sw;
         const float amp = s.frame < 2 ? 4.f : s.frame < 4 ? -4.5f:0.f;

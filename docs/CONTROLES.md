@@ -12,13 +12,16 @@ Para jugar sin registros adicionales quita la línea de traza. Para volver al co
 
 ## Seleccionar partida y escribir el nombre
 
-- Mueve el stick derecho a toques para ajustar la posición. Mantenlo inclinado para cruzar la pantalla. Al centrarlo se detiene.
+- Mueve el puntero con el stick derecho, como en Galaxy para KNULLI. Inclina poco para ir despacio y más para ir rápido. Si mantienes la misma inclinación, no acelera con el tiempo. Al soltarlo, el puntero se queda en su sitio.
+- Para cambiar de letra dentro de una fila, mueve el stick en horizontal. El port filtra pequeños desvíos del otro eje. Al llegar al borde, invierte la dirección para regresar sin esperar.
 - Mantén R1 mientras mueves el derecho para afinar sobre una letra. R3 centra el puntero.
 - Confirma con A o R2. Si el stick seguía inclinado al pulsar, vuelve al centro antes de mover el puntero otra vez.
 - En pantallas con navegación por Nunchuk, el stick izquierdo da un paso por inclinación. Céntralo para el siguiente paso. La cruceta conserva sus botones de Wii.
 - Si la pantalla quedó en otro modo, usa → + R3 para forzar el puntero de menú. Al terminar pulsa → + A para volver al automático.
 
-El registro de arranque muestra `natural v1 / menu fino`. En `env.txt`, la velocidad de menú `TUNA_SS_MENU_VEL=100` es el nuevo ajuste normal. Prueba `70` para ir un 30 % más despacio. Se aceptan enteros de 30 a 150. Reinicia el port al cambiarlo. La mira de objetos y la rueda mantienen su comportamiento anterior.
+El registro de arranque muestra `natural v1 / puntero Wii`. En `env.txt`, la velocidad de menú `TUNA_SS_MENU_VEL=100` es el ajuste normal. Prueba `70` para ir un 30 % más despacio. Un límite de desplazamiento por muestra evita saltos si se retrasa un cuadro. Se aceptan enteros de 30 a 150. Reinicia el port al cambiarlo. La mira de objetos y la rueda mantienen su comportamiento anterior.
+
+El perfil mantiene una posición 2D para los menús y la entrada del nombre. La envía a KPAD y calcula la orientación equivalente para la proyección MotionPlus con el ángulo inicial del juego. La implementación toma como referencia el [puntero de Galaxy en KNULLI](https://github.com/leonelavelarv-debug/cactus-galaxy/blob/main/platform/knulli/game/native_game_host_knulli.cpp) y la [proyección de Skyward Sword](https://github.com/zeldaret/ss/blob/e272dd717cbdc1b43b2a2302bad57a6dda8e05d9/src/d/d_pad.cpp). La calibración real de SOUP01 queda pendiente de comprobar en consola.
 
 ## Durante la partida
 

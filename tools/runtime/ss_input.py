@@ -263,7 +263,7 @@ void InitLocked() {
     g.invX = (ix && std::strcmp(ix, "1") == 0) ? -1.0f : 1.0f;
     g.invY = (iy && std::strcmp(iy, "1") == 0) ? -1.0f : 1.0f;
     std::fprintf(stderr, "[tuna-ss] Wii Remote virtual (MotionPlus + Nunchuk) en el canal 1; espada: %s\n",
-                 g.modo == Espada::Natural ? "natural v1 / menu fino" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
+                 g.modo == Espada::Natural ? "natural v1 / puntero Wii" : g.modo == Espada::Stick ? "stick derecho (soltar = golpe)" : "R2 + cruceta / R2 + A");
 }
 
 float Dz(float v) { return std::fabs(v) < 0.15f ? 0.0f : v; }
@@ -422,7 +422,9 @@ void WriteSampleLocked(uint32_t p, uint32_t hold, V3 rot, V3 acc, V3 fsAcc, floa
     const float accValue = std::sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z);
     WF(p + kAccValue, accValue);
     WF(p + kAccSpeed, 0.0f);
-    const float px = Clamp(-g.yaw / 0.6f, -1.5f, 1.5f), py = Clamp(-g.pitch / 0.45f, -1.5f, 1.5f);
+    const bool menu = g.modo == Espada::Natural && n.mode == Mode::Menu;
+    const float px = menu ? n.menu.x : Clamp(-g.yaw / 0.6f, -1.5f, 1.5f);
+    const float py = menu ? n.menu.y : Clamp(-g.pitch / 0.45f, -1.5f, 1.5f);
     WF(p + kPos, px); WF(p + kPos + 4, py);
     WF(p + kVec, px - g.posX); WF(p + kVec + 4, py - g.posY);
     WF(p + kSpeed, std::sqrt((px - g.posX) * (px - g.posX) + (py - g.posY) * (py - g.posY)));
