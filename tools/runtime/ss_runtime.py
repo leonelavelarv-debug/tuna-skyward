@@ -547,6 +547,34 @@ GX_SHADER_EDITS = {
     }""", "OR de los bytes RGB"),
     ),
 }
+# El grabador ya calcula h sobre toda la cadena GX y la paleta vigente.
+# Buscar solo donde antes se creaba una imagen. Las copias EFB salen antes.
+GX_TEX_EDITS = {
+    "gx_record.h": (
+        ("struct TexImage {", "struct TexImage {\n    uint8_t ssCodec = 0; // 0 = RGBA8 original", "codec GPU"),
+    ),
+    "gx_recorder.cpp": (
+        ('#include "tex_decode.h"', '#include "tex_decode.h"\n#include "ss_textures.h"', "lector de texturas"),
+        ("""                e.image = std::make_shared< TexImage >();
+                decode(*e.image, src, key);""",
+         """                static ss_tex::SharedPack<TexImage> ssTextures(hashBytes);
+                if (!ssTextures.get(e.image, key, h)) decode(*e.image, src, key);""", "consulta de texturas"),
+    ),
+    "gl_renderer.cpp": (
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"', "subida de texturas"),
+        ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
+        ("""        const u32* px = img->rgba.data();
+        u32 w = img->width, h = img->height;
+        for (u32 l = 0; l < img->levels; l++) {
+            glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            px += (size_t)w * h;
+            w = w > 1 ? w / 2 : 1;
+            h = h > 1 ? h / 2 : 1;
+        }""", "        ss_tex::upload(*img);", "niveles de textura GPU"),
+    ),
+}
+
+
 GX_CMAKE_RX = re.compile(r'set\(TUNA_GX_DIR "\$\{CMAKE_CURRENT_LIST_DIR\}/\.\./\.\./tuna_gx" CACHE PATH\s*\n\s*"[^"\n]*"\)')
 GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH\n'
                 '    "tuna-skyward: copia propia de tuna_gx dentro del runtime del juego" FORCE)')
@@ -561,13 +589,15 @@ def patch_tuna_gx_alpha(dst_rt, ws):
         return "sin cambiar (no hay tuna_gx o cmake/TunaGx.cmake)"
     text, ctext = _rd(gl), _rd(cmake)
     missing, work = [], text
-    for old, new, what in GX_ALPHA_EDITS:      # en orden: algunas anclas salen de cambios anteriores
+    for old, new, what in GX_ALPHA_EDITS + GX_TEX_EDITS["gl_renderer.cpp"]:      # en orden: algunas anclas salen de cambios anteriores
         if work.count(old) != 1:
             missing.append(what)
         else:
             work = work.replace(old, new)
-    shaders = {}
-    for filename, edits in GX_SHADER_EDITS.items():
+    targets = dict(GX_SHADER_EDITS)
+    targets.update({k: v for k, v in GX_TEX_EDITS.items() if k != "gl_renderer.cpp"})
+    patched = {}
+    for filename, edits in targets.items():
         path = os.path.join(src, "src", filename)
         if not os.path.isfile(path):
             missing.append(filename)
@@ -578,17 +608,19 @@ def patch_tuna_gx_alpha(dst_rt, ws):
                 missing.append(what)
             else:
                 code = code.replace(old, new)
-        shaders[filename] = code
+        patched[filename] = code
     if missing or not GX_CMAKE_RX.search(ctext):
         print("AVISO: tuna_gx cambió (%s); los ajustes de EFB no se aplicaron" % (", ".join(missing) or "TunaGx.cmake"))
         return "**no aplicado**: tuna_gx con otra forma (%s)" % (", ".join(missing) or "TunaGx.cmake")
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for filename, code in shaders.items():
+    for header in ("ss_textures.h", "ss_upload.h"):
+        shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
+    for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
     _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
-    return "copia propia en tuna_gx/: alfa 1 en RGB8, RGB8 <-> RGBA6, copias Z24 por canal, OR RGB8 y niebla con Z texture"
+    return "copia propia en tuna_gx/: texturas GPU, alfa 1 en RGB8, RGB8 <-> RGBA6, copias Z24 por canal, OR RGB8 y niebla con Z texture"
 
 
 # En la consola (KNULLI) ports/ está en exFAT/FAT: no hay enlaces duros y link() falla,

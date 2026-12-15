@@ -123,6 +123,19 @@ bash scripts/preparar_runtime.sh
 bash scripts/compilar.sh
 ```
 
+## Texturas para la Mali-G31 de la RG35XX H
+
+Desde WSL, prepara los recursos de tu propia copia europea con el juego cerrado.
+
+```bash
+cd /mnt/c/tuna-skyward
+bash scripts/texturas_h700.sh
+bash scripts/preparar_runtime.sh
+bash scripts/compilar_aarch64.sh
+```
+
+El despliegue de PowerShell de la siguiente sección copia también `build-gpu/texturas.tgx` a `tunaskyward/recursos/`. El primer uso requiere el ejecutable actualizado. Después puedes cambiar el paquete sin recompilar. Para una instalación que ya tenga los datos omite `-Datos`. Consulta la [guía de texturas, calidad y comprobación](docs/TEXTURAS_H700.md).
+
 ## Consola (RG35XX H, KNULLI)
 
 Compilar para ARM se hace en Docker emulando la consola, igual que Tuna Kart y

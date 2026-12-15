@@ -6,6 +6,8 @@
 *.wia
 *.pak
 *.pak.tmp
+*.tgx
+*.tgx.json
 *.pak.report.json
 *.dol
 *.rel

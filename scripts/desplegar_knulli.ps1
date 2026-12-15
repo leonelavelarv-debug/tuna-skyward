@@ -43,6 +43,25 @@ if ($Datos) {
   Test-SkywardData "$dst\data"
 }
 
+# Paquete opcional de PC. Mantener la copia anterior mientras se transfiere.
+$pack = Join-Path $root "build-gpu\texturas.tgx"
+if (Test-Path -LiteralPath $pack -PathType Leaf) {
+  $res = Join-Path $dst "recursos"
+  New-Item -ItemType Directory -Force $res | Out-Null
+  $target = Join-Path $res "texturas.tgx"
+  $temp = Join-Path $res ("texturas." + [guid]::NewGuid().ToString("N") + ".tmp")
+  Write-Host "Texturas H700 -> $target"
+  try {
+    Copy-Item -LiteralPath $pack -Destination $temp
+    if ((Get-Item -LiteralPath $pack).Length -ne (Get-Item -LiteralPath $temp).Length) {
+      throw "Copia de texturas incompleta."
+    }
+    Move-Item -LiteralPath $temp -Destination $target -Force
+  } finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+  }
+}
+
 Copy-Item -Recurse -Force "$root\packaging\portmaster\tunaskyward\*" $dst
 Write-Host "Juego: tunaskyward ($([math]::Round((Get-Item $bin).Length/1MB,1)) MB)"
 Copy-Item $bin "$dst\tunaskyward" -Force

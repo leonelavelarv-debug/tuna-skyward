@@ -658,12 +658,14 @@ class Skyward(unittest.TestCase):
             rt = os.path.join(ws, "runtime-skyward-soup01")
             os.makedirs(os.path.join(ws, "tuna_gx", "src"))
             os.makedirs(os.path.join(rt, "cmake"))
-            edits = ss_runtime.GX_ALPHA_EDITS
+            edits = ss_runtime.GX_ALPHA_EDITS + ss_runtime.GX_TEX_EDITS["gl_renderer.cpp"]
             gl = "".join(old for i, (old, _n, _w) in enumerate(edits)
                          if not any(old in n for _o, n, _w2 in edits[:i]))   # las que salen de otro cambio, no
             with open(os.path.join(ws, "tuna_gx", "src", "gl_renderer.cpp"), "w") as fh:
                 fh.write(gl)
-            for filename, anchors in ss_runtime.GX_SHADER_EDITS.items():
+            for filename, anchors in {**ss_runtime.GX_SHADER_EDITS, **ss_runtime.GX_TEX_EDITS}.items():
+                if filename == "gl_renderer.cpp":
+                    continue
                 with open(os.path.join(ws, "tuna_gx", "src", filename), "w") as fh:
                     fh.write("".join(old for old, _, _ in anchors))
             with open(os.path.join(ws, "tuna_gx", "CMakeLists.txt"), "w") as fh:
@@ -674,6 +676,11 @@ class Skyward(unittest.TestCase):
             rep = ss_runtime.patch_tuna_gx_alpha(rt, ws)
             self.assertTrue(rep.startswith("copia propia"), rep)
             new = read_text(os.path.join(rt, "tuna_gx", "src", "gl_renderer.cpp"))
+            self.assertIn("ss_tex::probe()", new)
+            self.assertIn("ss_tex::upload(*img)", new)
+            self.assertIn("ssTextures.get(e.image, key, h)", read_text(
+                os.path.join(rt, "tuna_gx", "src", "gx_recorder.cpp")))
+            self.assertTrue(os.path.isfile(os.path.join(rt,"tuna_gx","src","ss_textures.h")))
             self.assertIn("if (u_alpha_one != 0) c.a = 1.0;", new)
             self.assertIn("(it.copyPixFmt & 7) != 1", new)
             self.assertIn("tuna-skyward: EFB sin alfa (RGB8_Z24)", new)

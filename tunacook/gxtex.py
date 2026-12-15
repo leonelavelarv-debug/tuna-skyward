@@ -77,7 +77,7 @@ def decode_tlut(data: bytes, tlut_fmt: int, count: int):
     return {TLUT_IA8: _ia8, TLUT_RGB565: _rgb565, TLUT_RGB5A3: _rgb5a3}[tlut_fmt](v)
 
 
-def decode(data: bytes, fmt: int, w: int, h: int, tlut=None) -> np.ndarray:
+def decode(data: bytes, fmt: int, w: int, h: int, tlut=None, *, gx_transparent=False) -> np.ndarray:
     """Devuelve (h, w, 4) uint8 RGBA."""
     bw, bh, bpp = BLOCK[fmt]
     nbx, nby = (w + bw - 1) // bw, (h + bh - 1) // bh
@@ -121,13 +121,13 @@ def decode(data: bytes, fmt: int, w: int, h: int, tlut=None) -> np.ndarray:
         g, bl = b[:, :, 1, :, 0], b[:, :, 1, :, 1]
         px = np.stack([r, g, bl, a], -1).reshape(nby, nbx, 4, 4, 4)
     elif fmt == CMPR:
-        px = _cmpr(raw, nbx, nby)
+        px = _cmpr(raw, nbx, nby, gx_transparent)
     else:
         raise ValueError(f"formato GX no soportado: {fmt}")
     return np.ascontiguousarray(_untile(px, w, h, bw, bh))
 
 
-def _cmpr(raw, nbx, nby):
+def _cmpr(raw, nbx, nby, gx_transparent=False):
     # macrobloque 8x8 = 4 sub-bloques DXT1 de 8 bytes (TL, TR, BL, BR)
     sb = raw.reshape(nby, nbx, 2, 2, 8)
     c0 = sb[..., 0].astype(np.uint32) << 8 | sb[..., 1]
@@ -135,7 +135,8 @@ def _cmpr(raw, nbx, nby):
     p0, p1 = _rgb565(c0).astype(np.int32), _rgb565(c1).astype(np.int32)
     four = (c0 > c1)[..., None]
     p2 = np.where(four, (2 * p0 + p1) // 3, (p0 + p1) // 2)
-    p3 = np.where(four, (p0 + 2 * p1) // 3, 0)
+    # Tuna GX conserva el color medio bajo el alfa cero para el filtrado.
+    p3 = np.where(four, (p0 + 2 * p1) // 3, p2 if gx_transparent else 0)
     p2[..., 3] = 255
     p3[..., 3] = np.where(four[..., 0], 255, 0)
     pal = np.stack([p0, p1, p2, p3], -2).astype(np.uint8)  # (...,4,4)

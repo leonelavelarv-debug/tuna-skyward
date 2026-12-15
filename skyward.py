@@ -30,6 +30,11 @@ def cmd_cook(a):
                   movies=not a.no_movies, only=only)
 
 
+def cmd_gpu(a):
+    from tunacook import gpu
+    gpu.build(a.data, a.output, a.color)
+
+
 def cmd_info(a):
     p = PakReader(a.pak)
     kinds, raw, stored, fmts = {}, 0, 0, {}
@@ -70,6 +75,11 @@ def main():
     c.add_argument("--no-movies", action="store_true", help="omitir cinemáticas")
     c.add_argument("--only", help="patrones separados por coma (para pruebas)")
     c.set_defaults(fn=cmd_cook)
+    t = sp.add_parser("texturas", help="prepara las texturas GPU de SOUP01 para el port")
+    t.add_argument("data", help="carpeta DATA del disco extraído")
+    t.add_argument("-o", "--output", default="build-gpu/texturas.tgx")
+    t.add_argument("--color", choices=["auto","astc","etc2","exacto"], default="auto")
+    t.set_defaults(fn=cmd_gpu)
     i = sp.add_parser("info")
     i.add_argument("pak")
     i.add_argument("--list", action="store_true")
