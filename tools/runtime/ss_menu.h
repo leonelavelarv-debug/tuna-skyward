@@ -1,0 +1,238 @@
+#pragma once
+// Incluido dentro de gpu, después de Prepared. Solo lo usa el hilo de render.
+namespace ss_menu {
+inline unsigned mode() {
+    static const unsigned bits=[] {
+        const char* e=std::getenv("TUNA_SS_MENU");
+        return e && *e>='0' && *e<='3' && !e[1] ? unsigned(*e-'0') : 3u;
+    }();
+    return bits;
+}
+
+// No conservar los recursos del juego ni confiar en hashes de contenido.
+// Comparamos los datos de entrada y la identidad de las texturas vivas.
+struct Key {
+    unsigned char data[12288];
+    size_t used=0, count=0;
+    std::weak_ptr<TexImage> refs[12];
+    bool bytes(const void* src,size_t n) {
+        if (n>sizeof(data)-used) return false;
+        memcpy(data+used,src,n);
+        used+=n;
+        return true;
+    }
+    template<class T> bool add(const T& v) { return bytes(&v,sizeof(v)); }
+    bool texture(const std::shared_ptr<TexImage>& t) {
+        if (!t || !t->glTex || t->glVersion!=t->version || count>=12) return false;
+        refs[count++]=t;
+        return add(t->glTex) && add(t->glVersion) && add(t->levels);
+    }
+    bool same(const Key& o) const {
+        if (used!=o.used || count!=o.count || memcmp(data,o.data,used)) return false;
+        for (size_t i=0;i<count;++i)
+            if (refs[i].expired() || refs[i].owner_before(o.refs[i]) || o.refs[i].owner_before(refs[i])) return false;
+        return true;
+    }
+    void save(const Key& o) {
+        memcpy(data,o.data,o.used);
+        used=o.used;
+        for (size_t i=0;i<o.count;++i) refs[i]=o.refs[i];
+        for (size_t i=o.count;i<count;++i) refs[i].reset();
+        count=o.count;
+    }
+};
+struct Slot { Key key; uint64_t epoch=0; };
+struct Store { Slot tile[12]; Key scratch; };
+static_assert(sizeof(Store)<176*1024);
+
+// Prueba conservadora de cobertura. El primer quad debe sobrescribir todos
+// los centros de píxel, sin depender del fondo, del Z anterior ni del alfa.
+// Solo se aceptan las dos triangulaciones habituales de un rectángulo GX.
+inline bool covers(const Item& d,const ShaderUid& uid,const u32* indices,
+                   const u32* verts,unsigned stride,const float* matrix,const float* proj,int x) {
+    if (d.idxCount!=6 || d.cull || (d.colorMask&7)!=7 || (uid.alphaFunc&63)!=63 ||
+        (d.blend && !(d.srcRGB==GL_ONE && d.dstRGB==GL_ZERO && d.eq==GL_FUNC_ADD)) ||
+        d.sc[0]>x || d.sc[1]>456 || d.sc[2]<x+32 || d.sc[3]<488 ||
+        proj[12]!=0 || proj[13]!=0 || proj[14]!=0 || proj[15]!=1) return false;
+    int vx=int(lroundf(d.vp[0])),vy=int(lroundf(d.vp[1]));
+    int vw=int(lroundf(d.vp[2])),vh=int(lroundf(d.vp[3]));
+    if (vw<32 || vh<32 || vw>640 || vh>528) return false;
+    unsigned tri[2]{};
+    u32 corners[4]={~0u,~0u,~0u,~0u};
+    for (unsigned i=0;i<6;++i) {
+        const u32 id=indices[i];
+        const u32* v=verts+id*stride;
+        float a=bitsToFloat(v[0]),b=bitsToFloat(v[1]),c=bitsToFloat(v[2]);
+        auto dot=[](const float* r,float u,float v,float w) {
+            return r[0]*u+r[1]*v+r[2]*w+r[3];
+        };
+        float m=dot(matrix,a,b,c),n=dot(matrix+4,a,b,c),p=dot(matrix+8,a,b,c);
+        float cx=dot(proj,m,n,p),cy=dot(proj+4,m,n,p),cz=dot(proj+8,m,n,p);
+        float z=cz*proj[16]+proj[17];
+        if (!(z>=0 && z<=16777215.f && fabsf(cx)<=1.0001f && fabsf(cy)<=1.0001f)) return false;
+        float px=vx+(1+cx)*vw*.5f,py=vy+(1-cy)*vh*.5f;
+        // Margen de 0.4 píxeles como mínimo entre el borde y el centro.
+        if (!((px<=x+.1f || px>=x+31.9f) && (py<=456.1f || py>=487.9f))) return false;
+        unsigned corner=(px>x+16 ? 1:0)|(py>472 ? 2:0);
+        if (corners[corner]!=~0u && corners[corner]!=id) return false;
+        corners[corner]=id;
+        tri[i/3]|=1u<<corner;
+    }
+    const unsigned shared=tri[0]&tri[1];
+    return (tri[0]|tri[1])==15 && (shared==6 || shared==9);
+}
+
+inline const float* block(const std::vector<float>& vec,size_t start,size_t words) {
+    const size_t off=size_t(start)*4;
+    return off<=vec.size() && words<=vec.size()-off ? vec.data()+off : nullptr;
+}
+inline bool batch(Key& key,const Prepared& p,const Item& d,int x,bool first) {
+    if (!d.program || d.uid>=p.uids.size() || d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36 ||
+        (d.copyPixFmt&7)!=0 || (d.depthTest && d.depthFunc!=GL_ALWAYS) ||
+        (d.flags&VF_TEXMTX) || d.idxOffset>p.indices.size() ||
+        d.idxCount>p.indices.size()-d.idxOffset || d.firstWord>=d.endWord ||
+        d.endWord>p.frame->verts.size()) return false;
+    const auto& uid=p.uids[d.uid];
+    if (uid.logicOr8 || uid.cutaway || uid.numTexGens>8) return false;
+    const auto stride=vtxWords(d.flags);
+    const auto* idx=p.indices.data()+d.idxOffset;
+    const auto* verts=p.frame->verts.data()+d.firstWord;
+    const size_t words=d.endWord-d.firstWord;
+    if (words>1024) return false;
+    u32 recId=~0u;
+    for (unsigned i=0;i<d.idxCount;++i) {
+        size_t ordinal=size_t(d.firstOrdinal)+idx[i];
+        if (idx[i]>=words/stride || ordinal>=p.vtxRec.size()) return false;
+        if (!i) recId=p.vtxRec[ordinal];
+        if (recId!=p.vtxRec[ordinal]) return false;
+    }
+    if (recId>=p.recs.size()/kRecWords) return false;
+    const auto* rec=p.recs.data()+size_t(recId)*kRecWords;
+    if (rec[kRecFlags]&4) return false; // cursor
+    const auto* pr=block(p.states,rec[kRecProj],sizeof(ProjState)/4);
+    const auto* light=block(p.states,rec[kRecLights],sizeof(LightState)/4);
+    const auto* pix=block(p.states,rec[kRecPixel],sizeof(PixelState)/4);
+    u32 pos=rec[kRecMtxIdxA]&63;
+    if (d.flags&VF_POSMTX) {
+        pos=verts[idx[0]*stride+3];
+        for (unsigned j=1;j<d.idxCount;++j)
+            if (verts[idx[j]*stride+3]!=pos) return false;
+    }
+    if (pos>61) return false;
+    const auto* m=block(p.rows,size_t(rec[kRecPosSlots+pos/3])+pos%3,12);
+    if (!pr || !light || !pix || !m || (first && !covers(d,uid,idx,verts,stride,m,pr,x))) return false;
+    // Los desplazamientos y números de textura temporales pueden cambiar
+    // entre cuadros. Se comparan las referencias resueltas de cada lote.
+    Item state=d;
+    state.uid=state.idxOffset=state.firstOrdinal=state.firstWord=0;
+    state.endWord=u32(words);
+    for (unsigned u=0;u<8;++u) {
+        if (!(d.texMask&(1u<<u))) continue;
+        u32 t=d.tex[u];
+        if ((t&0x80000000u) || t>=p.frame->textures.size() || !key.texture(p.frame->textures[t])) return false;
+        state.tex[u]=0;
+    }
+    if (!key.add(state) || !key.add(uid) || !key.bytes(idx,d.idxCount*4) || !key.bytes(verts,words*4) ||
+        !key.bytes(rec+kRecMtxIdxA,3*4) || !key.bytes(m,12*4) || !key.bytes(pr,sizeof(ProjState)) ||
+        !key.bytes(light,sizeof(LightState)) || !key.bytes(pix,sizeof(PixelState))) return false;
+    if (d.flags&(VF_NRM|VF_NBT)) {
+        const unsigned normal=pos&31;
+        const auto* nm=block(p.rows,size_t(rec[kRecNrmSlots+normal/3])+normal%3,12);
+        if (!nm || !key.bytes(nm,48)) return false;
+    }
+    for (unsigned u=0;u<uid.numTexGens;++u) {
+        unsigned midx=(u<4 ? rec[kRecMtxIdxA]>>(6*(u+1)) : rec[kRecMtxIdxB]>>(6*(u-4)))&63;
+        const auto* tm=block(p.rows,size_t(rec[kRecPosSlots+midx/3])+midx%3,12);
+        if (!tm || !key.bytes(tm,48)) return false;
+        if (uid.dualTex) {
+            const auto* post=block(p.rows,rec[kRecPost+u],12);
+            if (!post || !key.bytes(post,48)) return false;
+        }
+    }
+    return true;
+}
+
+struct Cache {
+    std::unique_ptr<Store> store;
+    uint64_t epoch=0;
+    unsigned frames=0,matched=0,eligible=0,hits=0,duplicates=0,unknown=0,avoided=0;
+    int64_t cost=0;
+    unsigned active=0;
+    size_t copies[32]{};
+    bool pattern=false;
+    int64_t bindTime=0,invalidTime=0;
+    void invalidate(GLenum target,const GLenum* color,bool measure,bool skip,int64_t start,int64_t bound) {
+        if (measure) bindTime+=bound-start;
+        if (!skip) {
+            glInvalidateFramebuffer(target,1,color);
+            if (measure) invalidTime+=port_host_time_ns()-bound;
+        }
+    }
+    unsigned count=0;
+
+    static bool tile(const Item& it) {
+        return it.type==IT_COPY && ss_copies::direct(it,4,640,528) && (it.copy[1]&1023)<384;
+    }
+    void begin(const Prepared& p,bool flat,int width,int height,unsigned bits) {
+        ++epoch;
+        active=count=0;
+        pattern=false;
+        if (!flat || width!=640 || height!=528 || !p.frame || p.pendingDraws) return;
+        unsigned color=0,tiles=0;
+        for (const auto& item:p.items) {
+            if (item.type!=IT_COPY || (item.copy[9]&ss_copies::xfb)) continue;
+            if (count>=32) return;
+            copies[count++]=size_t(&item-p.items.data());
+            if ((item.copyPixFmt&7)!=3 && ++color>20) return;
+            if (tile(item)) ++tiles;
+        }
+        // Solo el patrón observado durante la pausa. Es un filtro de coste,
+        // nunca se considera prueba de que una textura siga siendo idéntica.
+        if (color!=20 || tiles!=13) return;
+        pattern=true;
+        ++matched;
+        active=bits;
+        if ((bits&2) && !store) store=std::make_unique<Store>();
+    }
+    bool reuse(const Prepared& p,const Item& it,bool resident) {
+        const unsigned x=it.copy[1]&1023;
+        const u32 key=it.copy[3]&ss_copies::mask;
+        for (unsigned i=0;i<count;++i) {
+            const auto& other=p.items[copies[i]];
+            if (&other!=&it && ((other.copy[3]&ss_copies::mask)==key ||
+                    (tile(other) && (other.copy[1]&1023)==x))) {
+                ++duplicates;
+                return false;
+            }
+        }
+        const auto* first=&it;
+        while (first!=p.items.data() && first[-1].type==IT_DRAW && &it-first<4) --first;
+        if (first==&it || (first!=p.items.data() && first[-1].type==IT_DRAW)) {
+            ++unknown;
+            return false;
+        }
+        auto& slot=store->tile[x/32];
+        auto& next=store->scratch;
+        next.used=next.count=0;
+        if (!next.add(key) || !next.add(it.copy[9]) || !next.add(it.copyPixFmt)) return false;
+        for (auto* d=first;d!=&it;++d) {
+            if (!batch(next,p,*d,int(x),d==first)) { ++unknown; return false; }
+        }
+        ++eligible;
+        bool hit=resident && slot.epoch && slot.epoch+1==epoch && next.same(slot.key);
+        if (hit) ++hits;
+        else slot.key.save(next);
+        slot.epoch=epoch;
+        return hit;
+    }
+    void finish() {
+        if (++frames<120) return;
+        port_log("[ss-menu] modo=%u n=%u patron=%u aptas=%u aciertos=%u duplicadas=%u sin_prueba=%u "
+                 "invalidaciones_evitadas=%u analisis_ms=%.3f enlace_ms=%.3f invalidar_ms=%.3f",
+                 mode(),frames,matched,eligible,hits,duplicates,unknown,avoided,cost/(1e6*frames),
+                 matched ? bindTime/(1e6*matched) : 0.,matched ? invalidTime/(1e6*matched) : 0.);
+        frames=matched=eligible=hits=duplicates=unknown=avoided=0;
+        cost=bindTime=invalidTime=0;
+    }
+};
+} // namespace ss_menu

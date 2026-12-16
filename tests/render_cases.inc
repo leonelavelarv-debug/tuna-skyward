@@ -158,6 +158,8 @@ void main(){c=vec4(1,0,0,1);})";
     printf("OK blit y muestreo exacto, lotes=%u\n",mode);
 }
 
+#include "menu_efb_cases.inc"
+
 // Ejecutar la lista real. El primer destino se sobrescribe, el segundo se
 // usa dos veces y un borrado entre copias debe modificar el color posterior.
 static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
@@ -202,6 +204,7 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     printf("OK replay GLES modo=%u emitidas=%u omitidas=%u reutilizadas=%u agrupadas=%u\n",
            mode,stats.issued,stats.dead,stats.reused,stats.grouped);
     batchCases(im,r,src);
+    menuCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }
 // Se compara la lectura como textura, porque glReadPixels por sí solo

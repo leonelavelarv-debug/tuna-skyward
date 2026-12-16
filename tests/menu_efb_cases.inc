@@ -1,0 +1,147 @@
+// Usar el mismo patrón de 13 regiones y 20 copias que en el registro de pausa.
+// Cambiar una textura y verificar que el destino nuevo se ve en ese cuadro.
+static void menuCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
+    auto& p=*im.cur;
+    auto frame=std::make_shared<Frame>();
+    p.frame=frame;
+    const unsigned mode=ss_menu::mode();
+    const char* vs=R"(#version 320 es
+layout(location=0) in vec3 pos;
+void main(){gl_Position=vec4(pos,1.0);})";
+    const char* fs=R"(#version 320 es
+precision highp float;
+layout(binding=0) uniform sampler2D tex;
+out vec4 c;
+void main(){c=texture(tex,vec2(.5));})";
+    GLuint prog=linkProgram(compileShader(GL_VERTEX_SHADER,vs),compileShader(GL_FRAGMENT_SHADER,fs));
+    assert(prog);
+    auto image=std::make_shared<TexImage>();
+    frame->textures.push_back(image);
+    glGenTextures(1,&image->glTex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D,image->glTex);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,1,1);
+    auto upload=[&](unsigned char red) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,image->glTex);
+        unsigned char data[]={red,18,37,255};
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,data);
+        image->glVersion=++image->version;
+    };
+    upload(99);
+    float v[]={-1,-1,0, 1,-1,0, 1,1,0, -1,1,0};
+    frame->verts.resize(12);
+    memcpy(frame->verts.data(),v,sizeof(v));
+    p.indices={0,1,2,0,2,3};
+    glGenBuffers(1,&im.vbo);
+    glGenBuffers(1,&im.ibo);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER,im.vbo);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(v),v,GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,im.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,24,p.indices.data(),GL_STATIC_DRAW);
+    p.rows.assign(12,0);
+    p.states.assign(4*(5+44)+sizeof(PixelState)/4,0);
+    for (int k:{0,5,10}) p.rows[k]=p.states[k]=1;
+    p.states[15]=1;
+    p.states[17]=8000000;
+    p.vtxRec.assign(4,0);
+    p.recs.assign(kRecWords,0);
+    p.recs[kRecLights]=5;
+    p.recs[kRecPixel]=49;
+    p.uids.assign(1,ShaderUid{});
+    p.uids[0].alphaFunc=63;
+    p.uids[0].numTexGens=1;
+    p.items.clear();
+    for (unsigned i=0;i<20;++i) {
+        Item d{},c{};
+        unsigned slot=i==12 ? 2:i;
+        unsigned x=slot*32;
+        if (i<13) {
+            d.type=IT_DRAW;
+            d.program=prog;
+            d.colorMask=7;
+            d.prim=GL_TRIANGLES;
+            d.endWord=12;
+            d.idxCount=6;
+            d.texMask=1;
+            d.vp[0]=x; d.vp[1]=456;
+            d.vp[2]=d.vp[3]=32;
+            d.sc[0]=x; d.sc[1]=456;
+            d.sc[2]=x+32; d.sc[3]=488;
+            p.items.push_back(d);
+        }
+        c.type=IT_COPY;
+        c.copy[1]=i<13 ? x|(456u<<10) : 0;
+        c.copy[2]=i<13 ? 31|(31<<10) : 7|(7<<10);
+        c.copy[3]=slot+100;
+        c.copy[9]=(6<<4)|ss_copies::clear;
+        c.copyCmode=24;
+        c.copyZmode=16;
+        c.copy[8]=0x600000;
+        p.items.push_back(c);
+    }
+    im.ssMenu={};
+    auto run=[&](unsigned hits,unsigned char expected) {
+        auto before=im.ssMenu.hits;
+        ++p.number;
+        im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+        assert(im.ssMenu.hits-before==((mode&2)?hits:0));
+        uint32_t z=0, pixel=~0u;
+        glReadPixels(1,52,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&pixel);
+        glReadPixels(1,52,1,1,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,&z);
+        assert(pixel==0 && std::abs(int(z>>8)-0x600000)<=1);
+        auto& dst=im.copies.at(copyKey(0,100u<<5));
+        assert(dst.frame==p.number);
+        glBindFramebuffer(GL_FRAMEBUFFER,dst.fbo);
+        unsigned char rgba[4]{};
+        glReadPixels(2,2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+        assert(rgba[0]==expected && rgba[1]==18 && rgba[2]==37);
+        assert(glGetError()==GL_NO_ERROR);
+    };
+    run(0,99);
+    assert(im.ssMenu.avoided==((mode&1)?13u:0u));
+    run(11,99);
+    upload(193);
+    run(0,193);
+    run(11,193);
+    p.items[0].sc[2]=30;
+    run(10,193);
+    p.items[0].sc[2]=32;
+    run(10,193);
+    p.states[49*4]=1;
+    run(0,193);
+    run(11,193);
+    p.items[0].blend=1;
+    p.items[0].srcRGB=GL_SRC_ALPHA;
+    p.items[0].dstRGB=GL_ONE_MINUS_SRC_ALPHA;
+    p.items[0].eq=GL_FUNC_ADD;
+    run(10,193);
+    auto last=p.items.back();
+    p.items.pop_back();
+    run(0,193);
+    assert(!im.ssMenu.active);
+    p.items.push_back(last);
+    run(0,193);
+    run(10,193);
+    assert(im.ssMenu.duplicates==((mode&2)?22u:0u));
+    auto item=p.items[2];
+    ss_menu::Key k;
+    item.tex[0]=0x80000001u;
+    assert(!ss_menu::batch(k,p,item,32,true));
+    item=p.items[2];
+    item.depthTest=1; item.depthFunc=GL_LESS;
+    assert(!ss_menu::batch(k,p,item,32,true));
+    item=p.items[2]; p.recs[kRecFlags]=4;
+    assert(!ss_menu::batch(k,p,item,32,true));
+    p.recs[kRecFlags]=0;
+    im.ssMenu.begin(p,false,640,528,3);
+    assert(!im.ssMenu.active);
+    im.ssMenu.begin(p,true,320,264,3);
+    assert(!im.ssMenu.active);
+    printf("OK menú modo=%u aciertos=%u invalidaciones evitadas=%u\n",
+           mode,im.ssMenu.hits,im.ssMenu.avoided);
+    glDeleteBuffers(1,&im.ibo);
+    glDeleteBuffers(1,&im.vbo);
+    glDeleteProgram(prog);
+}

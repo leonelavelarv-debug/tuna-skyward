@@ -109,6 +109,25 @@ Los tiempos medios por llamada incluyen la selección y el enlace del destino, l
 
 Prueba el mismo recorrido dos minutos con 7 y dos con 0. Guarda cada registro antes del siguiente inicio. Compara los FPS renderizados, `[ss-efb]` p50 y p95, `[ss-render]` y `[ss-tramo]`. Revisa sombras, transparencias y efectos de desenfoque al girar la cámara. Si solo cambia la etapa que acumula la espera y el cuadro completo no mejora, no cuentes esa diferencia como ganancia.
 
+### Reutilización de superficies del menú
+
+La prueba de la RG35XX H registró unos cinco minutos a 7.3 FPS con un menú abierto. No se identificó la pantalla exacta. Se usa como filtro el patrón observado de 20 copias de color, 13 de ellas de 32 × 32 en la fila 456. Otra escena puede coincidir y un menú diferente puede no coincidir. El número de copias por sí solo nunca autoriza la reutilización.
+
+`TUNA_SS_MENU=3` es el valor predeterminado del nuevo ajuste. Para comparar, usa `TUNA_SS_LOTES=0` en ambas pruebas y cambia únicamente el valor de `TUNA_SS_MENU` en `tunaskyward/env.txt`. Reinicia tras editar el archivo.
+
+| Valor | Comportamiento |
+|---|---|
+| 0 | Usa la ruta anterior y conserva las mediciones. |
+| 1 | Evita invalidar el destino de 32 × 32 antes de sobrescribirlo entero. |
+| 2 | Reutiliza las copias independientes con entradas idénticas en dos ejecuciones consecutivas. |
+| 3 | Activa ambas optimizaciones. |
+
+El renderizador sigue procesando los dibujos del juego, el cursor y los borrados de color y profundidad. Solo se omite la transferencia de una región si la textura de destino sigue disponible y el primer dibujo cubre la región sin necesitar el fondo. Se comparan los datos de los lotes, vértices, índices, matrices, luces, estado de píxel, programa, texturas y sus versiones. Los destinos repetidos, lecturas de otras copias del EFB, dependencias de profundidad y casos dudosos quedan fuera. La caché reserva menos de 176 KiB para las comparaciones cuando detecta el patrón. Usa referencias débiles y conserva las texturas de destino existentes. No lee píxeles de vuelta a la CPU.
+
+Cada 120 ejecuciones revisa `[ss-menu]` en `launcher.log`. El contador `patron` indica los cuadros que coinciden. `aptas` cuenta las transferencias que pudieron compararse, `aciertos` las evitadas y `sin_prueba` las que no superaron las verificaciones. `duplicadas` cuenta las excluidas por dirección o posición repetida. `analisis_ms` es el costo medio por cuadro de la ventana. `enlace_ms` e `invalidar_ms` son tiempos de pared por cuadro coincidente, con cero si no hubo coincidencias. Incluyen posibles esperas del controlador.
+
+Para validar, abre el mismo menú durante un minuto, mueve la selección, cambia de pestaña si es posible, ciérralo y vuelve a entrar. Comprueba iconos, transparencias y cursor. Conserva el registro de cada ejecución. Compara FPS renderizados y `[ss-efb]` p50 y p95 en el mismo menú. Un número alto de aciertos no demuestra por sí solo una mejora de FPS.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

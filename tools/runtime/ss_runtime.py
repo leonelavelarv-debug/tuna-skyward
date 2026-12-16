@@ -329,6 +329,7 @@ GX_ALPHA_EDITS = (
      """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
     }
     const auto ssElapsed = port_host_time_ns() - ssStart;
+    ssMenu.finish();
     ss_copies::stats.finish();
     ss_efb::stats.finish(ssElapsed, ssPool.bytes);
     ss_render::profile.finish(ssElapsed, this->cur->indices.size(), this->cur->ssSmall);
@@ -735,6 +736,13 @@ GX_TEX_EDITS = {
                     it.texMode0[t]&=0xffu;
                     it.texMode1[t]&=0xffffu;
                 }""", "comparar únicamente los bits del sampler GLES"),
+        ("struct Renderer::Impl {", '#include "ss_menu.h"\nstruct Renderer::Impl {\n    ss_menu::Cache ssMenu;', "superficies del menú"),
+        ("""    } else {
+        bool half = (ctrl >> 9) & 1;""",
+         """    } else if (!ssCached) {
+        bool half = (ctrl >> 9) & 1;""", "conservar el borrado en aciertos del menú"),
+        ("        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, color);  // the copy covers it",
+         "        ssMenu.invalidate(GL_FRAMEBUFFER,color,ssMeasure,ssNoInvalidate,ssBind,ssTrace ? ssTrace->bound : 0);", "destino completo de menú"),
         ("struct CopyTex {", "struct CopyTex {\n    GLenum format = GL_RGBA8;", "tipo de destino EFB"),
         ("    CopyTex& copyTex(u64 key, int w, int h);",
          "    GLint ssPairLoc=-1;\n    CopyTex& copyTex(u64 key, int w, int h, GLenum format=GL_RGBA8);", "firma de copias"),
@@ -751,12 +759,14 @@ GX_TEX_EDITS = {
         if (ssDirect) glActiveTexture(GL_TEXTURE0);
         CopyTex& dst=copyTex(copyKey(copySlot,(cp[3]&0xFFFFFF)<<5),dw,dh,format);
         ss_render::profile.saved+=uint64_t(dw)*dh*(4-ss_render::bpp(dst.format));
+        const bool ssMeasure=ssTrace && ssMenu.pattern && ss_menu::Cache::tile(it);
+        const auto ssBind=ssMeasure ? port_host_time_ns() : 0;
         if (ssDirect) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER,src.fbo);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER,dst.fbo);
             if (ssTrace) ssTrace->bound=port_host_time_ns();
             const GLenum attachment=GL_COLOR_ATTACHMENT0;
-            glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER,1,&attachment);
+            ssMenu.invalidate(GL_DRAW_FRAMEBUFFER,&attachment,ssMeasure,ssNoInvalidate,ssBind,ssTrace ? ssTrace->bound : 0);
             glDisable(GL_SCISSOR_TEST);
             if (ssTrace) ssTrace->ready=port_host_time_ns();
             // Memoria GX de arriba hacia abajo. El blit invierte el eje vertical.
@@ -776,9 +786,9 @@ GX_TEX_EDITS = {
         ("        glBindTexture(GL_TEXTURE_2D, src.depth);",
          "        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);", "solo origen color"),
         ("    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr);",
-         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr);", "firma de grupo"),
+         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr, bool ssCached=false, bool ssNoInvalidate=false);", "firma de grupo"),
         ("void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr) {",
-         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace) {", "grupo de color"),
+         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace, bool ssCached, bool ssNoInvalidate) {", "grupo de color"),
         ("""        glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -810,6 +820,9 @@ GX_TEX_EDITS = {
     const bool ssFlat=!eye && !dumpingCopies && !noCopies && stopAfter<0 && hudMode==HudMode::Inline;
     const unsigned ssMode=ssFlat ? ss_copies::flags() : 0;
     const unsigned ssBatches=ssFlat ? ss_copies::batches() : 0;
+    const auto ssMenuStart=port_host_time_ns();
+    ssMenu.begin(*this->cur,ssFlat && !gTunaDebugView,efb.width,efb.height,ss_menu::mode());
+    ssMenu.cost+=port_host_time_ns()-ssMenuStart;
     ss_copies::Segment ssSegment;
     ss_copies::Plan ssPlan;
     unsigned ssOrdinal=0;
@@ -827,16 +840,38 @@ GX_TEX_EDITS = {
             const auto phase=(it.copy[9]&ss_copies::xfb) ? ss_render::Display :
                              ((it.copyPixFmt&7)==3 ? ss_render::Depth : ss_render::Color);
             const auto action=ssPlan.at(ssOrdinal++);
+            bool cached=false,noInvalidate=false;
+            if (action==ss_copies::Write && ssMenu.active && ss_menu::Cache::tile(it)) {
+                const auto begin=port_host_time_ns();
+                const u32 addr=(it.copy[3]&ss_copies::mask)<<5;
+                if (!isKeptEfbCopy(addr)) {
+                    if (ssMenu.active&2) {
+                        auto found=copies.find(copyKey(copySlot,addr));
+                        const bool live=found!=copies.end() && found->second.tex &&
+                            found->second.w==32 && found->second.h==32 &&
+                            found->second.format==((ssBatches&4) ? ss_render::opaque : GLenum(GL_RGBA8));
+                        cached=ssMenu.reuse(*this->cur,it,live);
+                        if (cached) found->second.frame=this->cur->number;
+                    }
+                    noInvalidate=!cached && (ssMenu.active&1);
+                    if (noInvalidate) ++ssMenu.avoided;
+                }
+                ssMenu.cost+=port_host_time_ns()-begin;
+            }
             const auto ssCopyStart=port_host_time_ns();
             const Item* next=&it+1;
             const bool adjacent=next!=items.data()+items.size() && next->type==IT_COPY &&
                                 next->copyPixFmt==it.copyPixFmt;
-            const bool direct=action==ss_copies::Write && ss_copies::direct(it,ssBatches,cur->width,cur->height);
+            const bool direct=!cached && action==ss_copies::Write && ss_copies::direct(it,ssBatches,cur->width,cur->height);
             ss_copies::Trace trace;
             const bool group=!direct && ssGroupNext==&it && phase==ss_render::Color;
             ssGroupNext=nullptr;
-            if (action==ss_copies::Write) {
-                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr);
+            if (cached) {
+                // El color ya está en su destino. Las escrituras del juego y el
+                // borrado de color/Z siguen ocurriendo en el mismo orden.
+                if (it.copy[9]&ss_copies::clear) doCopy(it,*cur,r,false,false,false,nullptr,true);
+            } else if (action==ss_copies::Write) {
+                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr,false,noInvalidate);
                 if (group) ++ss_copies::stats.grouped;
                 if (!direct && (ssMode&4) && adjacent && phase==ss_render::Color && !(it.copy[9]&ss_copies::clear))
                     ssGroupNext=next;
@@ -848,7 +883,7 @@ GX_TEX_EDITS = {
             else if ((ssMode&4) && (it.copy[9]&ss_copies::clear))
                 ++ss_render::profile.joins; // doCopy ya restauró el EFB para el borrado
             else glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
-            if (action==ss_copies::Write) {
+            if (!cached && action==ss_copies::Write) {
                 const auto ns=port_host_time_ns()-ssCopyStart;
                 ss_render::profile.ns[phase]+=ns;
                 ++ss_render::profile.calls[phase];
@@ -954,7 +989,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
