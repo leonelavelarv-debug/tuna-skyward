@@ -75,6 +75,22 @@ Cada 120 ejecuciones, `[ss-render]` muestra el tiempo medio en milisegundos del 
 
 Compara el mismo recorrido con los modos 7 y 0, reiniciando entre pruebas. Revisa suelo, niebla, sombras, profundidad de campo, menús y transiciones. Compara los valores `renderizados` y `[ss-efb] render_ms` junto con `[ss-render]`. La caché de texturas y las mallas se controlan de forma independiente.
 
+### Copias de color EFB en H700
+
+El ajuste independiente `TUNA_SS_COPIAS=7` está activo de forma predeterminada. Para volver al comportamiento anterior añade `TUNA_SS_COPIAS=0` a `tunaskyward/env.txt` y reinicia. Conserva el mismo `TUNA_SS_RENDER` durante ambas pruebas.
+
+| Valor que se suma | Efecto |
+|---|---|
+| 1 | Omite una escritura de color si otra la sustituye en la misma dirección antes de que algún lote lea el resultado. |
+| 2 | Reutiliza la misma copia si coinciden destino, región, formato y conversión y el color del EFB sigue intacto. |
+| 4 | Comparte estado GL entre copias consecutivas compatibles y evita restaurar dos veces el framebuffer tras un borrado. |
+
+El análisis se limita a las primeras 128 copias de una ejecución completa. Una colisión en la tabla solo reduce las oportunidades de ahorro. Se respetan las copias persistentes, las de profundidad, la presentación, los borrados y los cambios de formato. No se reordenan dibujos. En capturas de copias, VR, ejecución parcial o HUD separado se desactivan los tres cambios.
+
+Cada 120 ejecuciones, `[ss-copias]` indica el total de copias de color emitidas, omitidas y reutilizadas. Las agrupadas son un subconjunto de las emitidas. `plan_ms` mide el costo medio del análisis por cuadro. Las tres líneas `[ss-copia]` identifican los destinos con más tiempo acumulado. Incluyen el número de orden entre todas las copias, la región de origen, el formato, la contribución por cuadro, el promedio por ejecución y el pico en ms. Si la tabla se llena, `sin_detalle` cuenta las muestras que solo entran al total. Estos tiempos incluyen esperas del controlador.
+
+Para comparar en la consola recorre la misma zona durante dos minutos por modo. Gira la cámara, entra y sal de un interior y abre el menú. Comprueba suelo, sombras y transiciones. Compara `[ss-efb]` p50 y p95, `[ss-render]` color, `[ss-copias]` y FPS renderizados.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

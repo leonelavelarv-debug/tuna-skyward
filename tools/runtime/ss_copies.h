@@ -1,0 +1,135 @@
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include "port/port.h"
+
+namespace ss_copies {
+inline unsigned flags() {
+    static const unsigned mode=[] {
+        const char* e=std::getenv("TUNA_SS_COPIAS");
+        return e && *e>='0' && *e<='7' && !e[1] ? unsigned(*e-'0') : 7u;
+    }();
+    return mode;
+}
+constexpr unsigned xfb=1u<<14, clear=1u<<11, mask=0xffffffu;
+enum Action : uint8_t { Write, Dead, Reuse };
+
+// Una ejecución completa en vista plana. Solo se guarda el índice de la
+// última escritura real de cada destino. Una colisión pierde una oportunidad,
+// nunca convierte dos direcciones distintas en el mismo destino.
+struct Plan {
+    static constexpr unsigned limit=128;
+    Action actions[limit]{};
+    Action at(unsigned n) const { return n<limit ? actions[n] : Write; }
+
+    template<class Items,class Type,class Kept>
+    void prepare(const Items& items,Type draw,Type copy,unsigned mode,Kept kept) {
+        std::fill_n(actions,limit,Write);
+        if (!(mode&3)) return;
+        struct Entry {
+            size_t item;
+            unsigned ordinal, version;
+            bool read;
+        };
+        Entry last[64]{};
+        auto slot=[&](uint32_t key)->Entry& { return last[(key*2654435761u)>>26]; };
+        unsigned version=1, n=0, pf=~0u;
+        for (size_t i=0;i<items.size();++i) {
+            const auto& it=items[i];
+            if (it.type!=draw && it.type!=copy) {
+                std::fill_n(last,64,Entry{});
+                continue;
+            }
+            // Incluso una transición sin dibujo puede reinterpretar todo el color.
+            if (pf!=it.copyPixFmt) { pf=it.copyPixFmt; ++version; }
+            if (it.type==draw) {
+                if (it.colorMask) ++version; // incluye escrituras de solo alfa
+                for (unsigned u=0;u<8;++u) {
+                    if (!(it.texMask&(1u<<u))) continue;
+                    const auto tr=it.tex[u];
+                    if (tr!=~0u && (tr&0x80000000u)) slot(tr&mask).read=true;
+                }
+                continue;
+            }
+            if (n==limit) break;
+            const unsigned here=n++;
+            const auto* cp=it.copy;
+            if (cp[9]&xfb) {
+                std::fill_n(last,64,Entry{});
+                continue;
+            }
+            const unsigned key=cp[3]&mask;
+            auto& e=slot(key);
+            const bool clears=cp[9]&clear;
+            if ((pf&7)==3 || kept(key<<5)) {
+                e={};
+                if (clears) ++version;
+                continue;
+            }
+            if (e.version) {
+                const auto& old=items[e.item];
+                if ((old.copy[3]&mask)==key) {
+                    if ((mode&2) && !clears && version==e.version &&
+                        cp[1]==old.copy[1] && cp[2]==old.copy[2] && cp[9]==old.copy[9]) {
+                        actions[here]=Reuse;
+                        continue; // conserva las lecturas de la escritura original
+                    }
+                    if ((mode&1) && !e.read) actions[e.ordinal]=Dead;
+                }
+            }
+            // Un borrado siempre se ejecuta y nunca sirve como fuente reutilizable.
+            if (clears) { ++version; e={}; }
+            else e={i,here,version,false};
+        }
+    }
+};
+
+// Perfil por número de copia, dirección, región y conversión. Tabla fija,
+// sin reservas en el bucle de dibujo ni esperas adicionales de GPU.
+struct Stats {
+    struct Row {
+        unsigned ordinal,key,tl,wh,ctrl,pf,count;
+        int64_t sum,peak;
+    };
+    Row rows[256]{};
+    unsigned frames=0,dead=0,reused=0,grouped=0,issued=0,overflow=0;
+    int64_t planning=0;
+    template<class Item>
+    void record(unsigned ordinal,const Item& it,int64_t ns) {
+        ++issued;
+        const auto* cp=it.copy;
+        unsigned key=cp[3]&mask;
+        unsigned h=(ordinal*31u+key+cp[2]*7u)&255u;
+        for (unsigned probe=0;probe<16;++probe) {
+            Row& row=rows[(h+probe)&255u];
+            if (!row.count) row={ordinal,key,cp[1],cp[2],cp[9],it.copyPixFmt,0,0,0};
+            if (row.ordinal!=ordinal || row.key!=key || row.tl!=cp[1] ||
+                row.wh!=cp[2] || row.ctrl!=cp[9] || row.pf!=it.copyPixFmt) continue;
+            ++row.count;
+            row.sum+=ns;
+            row.peak=std::max(row.peak,ns);
+            return;
+        }
+        ++overflow;
+    }
+    void finish() {
+        if (++frames<120) return;
+        port_log("[ss-copias] modo=%u n=%u color=%u omitidas=%u reutilizadas=%u agrupadas=%u plan_ms=%.3f sin_detalle=%u",
+                 flags(),frames,issued,dead,reused,grouped,planning/(1e6*frames),overflow);
+        for (unsigned rank=1;rank<=3;++rank) {
+            auto* r=std::max_element(rows,rows+256,[](const Row& a,const Row& b){return a.sum<b.sum;});
+            if (!r->count || !r->sum) break;
+            port_log("[ss-copia] top=%u copia=%u dst=%06x origen=%u,%u tam=%ux%u mitad=%u fmt=%x pf=%u n=%u cuadro_ms=%.3f media_ms=%.3f pico_ms=%.3f",
+                     rank,r->ordinal,r->key,r->tl&1023,(r->tl>>10)&1023,(r->wh&1023)+1,((r->wh>>10)&1023)+1,
+                     (r->ctrl>>9)&1,((r->ctrl>>4)&7)|(r->ctrl&8),r->pf&7,r->count,
+                     r->sum/(1e6*frames),r->sum/(1e6*r->count),r->peak/1e6);
+            r->sum=0;
+        }
+        std::fill_n(rows,256,Row{});
+        frames=dead=reused=grouped=issued=overflow=0;
+        planning=0;
+    }
+};
+inline Stats stats;
+} // namespace ss_copies

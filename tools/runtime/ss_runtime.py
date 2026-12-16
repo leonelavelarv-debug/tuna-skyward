@@ -329,6 +329,7 @@ GX_ALPHA_EDITS = (
      """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
     }
     const auto ssElapsed = port_host_time_ns() - ssStart;
+    ss_copies::stats.finish();
     ss_efb::stats.finish(ssElapsed, ssPool.bytes);
     ss_render::profile.finish(ssElapsed, this->cur->indices.size(), this->cur->ssSmall);
 }""", "medición del render"),
@@ -373,8 +374,8 @@ GX_ALPHA_EDITS = (
     ("        glUniform1i(copyModeLoc, mode);\n",
      "        glUniform1i(copyModeLoc, mode);\n"
      "        glUniform1i(ssPairLoc, dst.format==GL_RG8);\n"
-     "        glUniform1i(copyDepthLoc, zcopy ? 1 : 0);\n"
-     "        glUniform1i(sTunaSSAlphaOneLoc, (!zcopy && (it.copyPixFmt & 7) != 1) ? 1 : 0);  // tuna-skyward\n",
+     "        if (!ssGrouped) glUniform1i(copyDepthLoc, zcopy ? 1 : 0);\n"
+     "        if (!ssGrouped) glUniform1i(sTunaSSAlphaOneLoc, (!zcopy && (it.copyPixFmt & 7) != 1) ? 1 : 0);  // tuna-skyward\n",
      "formato del EFB al copiar"),
     ("                it.dstRGB = dstF[(cm >> 5) & 7];\n                it.eq = GL_FUNC_ADD;\n            }\n",
      "                it.dstRGB = dstF[(cm >> 5) & 7];\n                it.eq = GL_FUNC_ADD;\n            }\n"
@@ -741,20 +742,81 @@ GX_TEX_EDITS = {
          "        glBindTexture(GL_TEXTURE_2D, compact && zcopy ? src.depth : src.color);", "solo origen Z"),
         ("        glBindTexture(GL_TEXTURE_2D, src.depth);",
          "        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);", "solo origen color"),
-        ("""            doCopy(it, *cur, r, eye != nullptr);
-            glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);""",
-         """            const auto ssCopyStart=port_host_time_ns();
+        ("    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr);",
+         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false);", "firma de grupo"),
+        ("void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr) {",
+         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped) {", "grupo de color"),
+        ("""        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glUseProgram(copyProgram);""",
+         """        if (!ssGrouped) {
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_CULL_FACE);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glUseProgram(copyProgram);
+            glBindSampler(0,0);
+            glBindSampler(1,0);
+            glBindVertexArray(copyVao);
+        }""", "estado común del grupo"),
+        ("""        glBindSampler(0, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);
+        glBindSampler(1, 0);
+        glBindVertexArray(copyVao);""",
+         """        // copyTex puede haber cambiado la textura activa al crear el destino.
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);""", "restaurar ambas fuentes"),
+        ("    int stopAfter = gDebugStopAfterDraws;",
+         """    int stopAfter = gDebugStopAfterDraws;
+    static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
+    const unsigned ssMode=(!eye && !dumpingCopies && !noCopies && stopAfter<0 &&
+                           hudMode==HudMode::Inline) ? ss_copies::flags() : 0;
+    ss_copies::Plan ssPlan;
+    unsigned ssOrdinal=0;
+    const Item* ssGroupNext=nullptr;
+    if (ssMode&3) {
+        const auto start=port_host_time_ns();
+        ssPlan.prepare(items,IT_DRAW,IT_COPY,ssMode,isKeptEfbCopy);
+        ss_copies::stats.planning+=port_host_time_ns()-start;
+    }""", "analizar escrituras y lecturas del cuadro"),
+        ("""            static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;  // perf experiments
+            if (noCopies && !((it.copy[9] >> 14) & 1)) continue;
             doCopy(it, *cur, r, eye != nullptr);
-            // La copia siguiente establece sus FBO de lectura y escritura.
+            glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);""",
+         """            if (noCopies && !(it.copy[9]&ss_copies::xfb)) continue;
+            const auto phase=(it.copy[9]&ss_copies::xfb) ? ss_render::Display :
+                             ((it.copyPixFmt&7)==3 ? ss_render::Depth : ss_render::Color);
+            const auto action=ssPlan.at(ssOrdinal++);
+            const auto ssCopyStart=port_host_time_ns();
             const Item* next=&it+1;
-            if ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies &&
-                next!=items.data()+items.size() && next->type==IT_COPY && next->copyPixFmt==it.copyPixFmt) {
+            const bool adjacent=next!=items.data()+items.size() && next->type==IT_COPY &&
+                                next->copyPixFmt==it.copyPixFmt;
+            const bool group=ssGroupNext==&it && phase==ss_render::Color;
+            ssGroupNext=nullptr;
+            if (action==ss_copies::Write) {
+                doCopy(it,*cur,r,eye!=nullptr,group);
+                if (group) ++ss_copies::stats.grouped;
+                if ((ssMode&4) && adjacent && phase==ss_render::Color && !(it.copy[9]&ss_copies::clear))
+                    ssGroupNext=next;
+            } else if (action==ss_copies::Dead) ++ss_copies::stats.dead;
+            else ++ss_copies::stats.reused;
+            // Incluso al omitir la última copia del grupo se debe restaurar el EFB.
+            if ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies && adjacent)
                 ++ss_render::profile.joins;
-            } else {
-                glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);
-            }
-            ss_render::profile.add((it.copy[9] & (1u<<14)) ? ss_render::Display :
-                ((it.copyPixFmt & 7)==3 ? ss_render::Depth : ss_render::Color),ssCopyStart);""", "agrupar copias EFB"),
+            else if ((ssMode&4) && (it.copy[9]&ss_copies::clear))
+                ++ss_render::profile.joins; // doCopy ya restauró el EFB para el borrado
+            else glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
+            if (action==ss_copies::Write) {
+                const auto ns=port_host_time_ns()-ssCopyStart;
+                ss_render::profile.ns[phase]+=ns;
+                ++ss_render::profile.calls[phase];
+                if (phase==ss_render::Color) ss_copies::stats.record(ssOrdinal,it,ns);
+            }""", "agrupar copias EFB"),
         ("    std::vector<u32> indices;", "    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
         ("    put(2, GL_ELEMENT_ARRAY_BUFFER, p.indices.data(), p.indices.size() * 4);",
          """    static thread_local std::vector<uint16_t> ssShort;
@@ -785,7 +847,7 @@ GX_TEX_EDITS = {
         ("            appendIndices(kind, firstOrdinal - b->firstOrdinal, count);",
          """            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -839,7 +901,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
