@@ -1,0 +1,96 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuna Skyward · Presupuesto HD</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f4ee;color:#142d2e;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1090px;margin:auto;padding:30px 22px}header{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:800;letter-spacing:.13em}
+header i{background:#187466;width:15px;height:15px;border-radius:3px;transform:rotate(45deg)}h1{font-size:clamp(27px,5vw,44px);line-height:1.1;margin:24px 0 10px;letter-spacing:-.04em}
+h2{font-size:20px;margin:24px 0 8px}p{margin:6px 0 15px;max-width:83ch}section{padding:18px 20px;background:white;border:1px solid #d5dbd2;border-radius:14px}
+.flex{display:flex;gap:15px;align-items:end;flex-wrap:wrap}label,small{font-size:13px;color:#44605c}label{display:block;font-weight:600}input,button,select{display:block;color:inherit;font:inherit;background:#fff;border:1px solid #bdcec9;border-radius:7px;padding:8px;max-width:100%}input[type=number]{width:90px}
+button{background:#e3efeb;border-color:#ceded6;font-weight:650;cursor:pointer}input[type=file]{font-size:13px;width:270px}
+#mem{width:155px;font-size:16px}.stats{display:grid;grid-template-columns:repeat(3,1fr);background:#113c3d;color:#effbf8;padding:18px 22px;gap:12px;border-radius:14px;margin-top:16px}
+.stats small{color:#baeadf}.stats strong{display:block;font-size:clamp(20px,3.35vw,34px);line-height:1.3;font-variant-numeric:tabular-nums}
+.track{height:9px;margin:14px 0 8px;border-radius:8px;background:#d9e2db;overflow:hidden}#bar{background:#177c68;height:100%;transition:width .18s}
+#status{font-weight:650}#note{margin:12px 0 0}.row{display:grid;gap:8px;grid-template-columns:1.7fr .67fr .8fr .8fr .8fr 1.43fr 1.03fr 1fr 36px;align-items:end;padding:12px 0;border-bottom:1px solid #e2e7e3}
+.row input,.row select{width:100%;min-width:0;padding:7px 5px;font-size:14px;font-weight:400}.row button{padding:5px 0;font-size:17px}.cost{font-size:14px;text-align:right;font-weight:650;line-height:1.35}
+#list{margin-bottom:16px}.cost small{display:block;font-size:11px}
+@media(max-width:850px){.row{grid-template-columns:repeat(4,minmax(0,1fr))}.row label:first-child,.row label:nth-child(6){grid-column:span 2}.row button{max-width:45px}.cost{text-align:left}.row{gap:10px}}
+@media(max-width:580px){main{padding:21px 14px}section{padding:14px}.stats{padding:14px;gap:6px}.stats small{font-size:11px}.stats strong{font-size:19px}label{font-size:12px}.row{grid-template-columns:repeat(3,minmax(0,1fr))}.row button{justify-self:end;width:36px}.flex{gap:9px}input[type=file]{width:100%}.flex label{max-width:100%}}
+</style><main>
+<header><i></i> TUNA SKYWARD &nbsp; / &nbsp; RG35XX H</header>
+<h1>¿Cuántas texturas HD caben?</h1>
+<p>Calcula el coste adicional de una escena con el juego base ya cargado. Los valores iniciales son un ejemplo editable. Ningún dato sale del navegador.</p>
+<h2>1 &nbsp; Margen del sistema</h2>
+<section><div class="flex"><label>Mínimo disponible · MiB<input id="mem" type="number" min="0" max="1024" value="160" step="any"></label>
+<label>CSV de tuna-hd-memoria.sh<input id="file" type="file" accept=".csv,text/csv,text/plain"></label>
+<button id="reset">Restaurar ejemplo</button></div>
+<p id="note"></p><small>Se reservan 128 MiB para el sistema y los picos, más 16 MiB para la carga. El cálculo añade 25 % al coste de los datos HD. Se limita el paquete residente a 24 MiB. Por debajo de 8 MiB de presupuesto se desactiva HD. Estas cifras son una política de prueba.</small></section>
+<div class="stats"><div><small>Tope HD · MiB</small><strong id="cap"></strong></div><div><small>Uso HD · MiB</small><strong id="used"></strong></div><div><small>Saldo · MiB</small><strong id="left"></strong></div></div>
+<div class="track"><div id="bar"></div></div><div id="status" aria-live="polite"></div>
+<h2>2 &nbsp; Texturas visibles a la vez</h2>
+<section><small>Introduce las dimensiones de origen. El cálculo redondea cada nivel a bloques enteros y limita el lado mayor a 1024. «Base» se reserva para interfaces de tamaño fijo. Para excluir una fila deja la cantidad en cero.</small>
+<div id="list"></div><div class="flex"><button id="add">+ Añadir grupo</button><button id="etc">ASTC a ETC2 con alfa</button></div></section>
+<h2>3 &nbsp; Condiciones de uso</h2>
+<p>El tope es adicional al juego original y supone que se mantienen sus texturas. Incluye en la lista los reemplazos antiguos que sigan en uso durante una transición. No cuentes dos veces una misma textura compartida.</p>
+<p>Con el CSV se usa el menor margen observado, incluida la cuota de memoria si se detecta. Menos de 120 muestras o actividad de intercambio dejan la recomendación en cero. Una pausa entre muestras puede ocultar un pico.</p>
+<p>El cálculo mide datos de imagen. El controlador puede añadir alineación, copias, páginas y metadatos. Las opciones HD, ASTC 5×5 y 6×6, ETC2 con alfa y EAC requieren ampliar el lector actual. Esta página no cambia el juego.</p>
+</main>
+<script>
+const el=id=>document.getElementById(id),MiB=1048576;
+const formats={'ASTC 6×6':[6,16],'ASTC 5×5':[5,16],'ASTC 4×4':[4,16],'ETC2 RGB':[4,8],'ETC2 A1':[4,8],'ETC2 RGBA':[4,16],'EAC R11':[4,8],'EAC RG11':[4,16],'RGBA8':[1,4],'RGB565':[1,2],'R8':[1,1],'RG8':[1,2]};
+function size(w,h,f,mips){let [b,k]=formats[f],s=0;for(;;){s+=Math.ceil(w/b)*Math.ceil(h/b)*k;if(!mips||w===1&&h===1)return s;w=Math.max(1,w>>1);h=Math.max(1,h>>1)}}
+const initial=[['Fuentes',2,256,256,2,'R8','Base'],['HUD',2,256,256,2,'ASTC 4×4','Base'],['Protagonista',4,512,512,1.5,'ASTC 5×5','Completa'],['Suelo cercano',8,512,512,1.5,'ASTC 6×6','Completa'],['Paredes',6,256,256,2,'ETC2 RGB','Completa']];
+let reason='';
+function row(values){
+ const r=document.createElement('div');r.className='row';
+ const fields=['Uso','Cantidad','Ancho','Alto','Escala','Formato','Mipmaps'];
+ const choices={4:[1,1.5,2],5:Object.keys(formats),6:['Completa','Base']};
+ values.forEach((v,i)=>{const l=document.createElement('label');l.textContent=fields[i];
+ const c=document.createElement(choices[i]?'select':'input');
+ if(choices[i])choices[i].forEach(q=>c.add(new Option(q+(i===4?'×':''),q)));
+ else if(i){c.type='number';c.min=i===1?0:1;c.max=i===1?4096:1024;c.step=1}
+ c.value=v;l.append(c);r.append(l)});
+ const cost=document.createElement('div');cost.className='cost';r.append(cost);
+ const b=document.createElement('button');b.textContent='×';b.setAttribute('aria-label','Quitar grupo');b.onclick=()=>{r.remove();calc()};r.append(b);
+ el('list').append(r)
+}
+function calc(){
+ let mem=Number(el('mem').value),bad=!el('mem').value||!el('mem').validity.valid,cap=Math.min(24,Math.floor((mem-144)/1.25));
+ if(cap<8||bad||reason)cap=0;
+ let bytes=0;
+ document.querySelectorAll('.row').forEach(r=>{
+ const fields=[...r.querySelectorAll('input,select')],c=r.querySelector('.cost');
+ if(fields.slice(1).some(x=>!x.value||!x.validity.valid)){bad=true;c.textContent='Revisar';return}
+ let [,n,w,h,f,fmt,m]=fields.map(x=>x.value);
+ f=Math.min(Number(f),1024/Math.max(w,h));w=Math.round(w*f);h=Math.round(h*f);
+ const s=Number(n)*size(w,h,fmt,m==='Completa');bytes+=s;
+ c.textContent=(s/MiB).toFixed(3)+' MiB';const a=document.createElement('small');a.textContent=w+' × '+h+' px';c.append(a)
+ });
+ const left=cap-bytes/MiB;
+ el('cap').textContent=cap;el('used').textContent=bad?'—':(bytes/MiB).toFixed(2);el('left').textContent=bad?'—':left.toFixed(2);
+ el('status').textContent=bad?'Revisa las cantidades y dimensiones.':reason||(!cap?'Mantén las texturas originales.':left<0?'El conjunto supera el tope. Reduce cantidad o escala.':bytes>8*MiB?'Cabe según el modelo. Prueba primero con 8 MiB.':'Cabe según el modelo. Comprueba los tiempos de cuadro.');
+ el('bar').style.width=(cap?Math.min(100,bytes/MiB*100/cap):100)+'%';el('bar').style.background=bad||left<0||!cap?'#b24928':'#177c68'
+}
+function reset(){el('mem').value=160;el('file').value='';reason='';el('note').textContent='Ejemplo de 160 MiB libres. Sustitúyelo por una medición sin HD.';el('list').replaceChildren();initial.forEach(row);calc()}
+el('reset').onclick=reset;el('list').oninput=calc;
+el('mem').oninput=()=>{reason='';el('file').value='';el('note').textContent='Estimación manual. Comprueba que el sistema no usó intercambio.';calc()};
+el('add').onclick=()=>{row(['Grupo',1,256,256,2,'ETC2 RGB','Completa']);calc()};
+el('etc').onclick=()=>{document.querySelectorAll('.row').forEach(r=>{let f=r.querySelectorAll('select')[1];if(f.value.startsWith('ASTC'))f.value='ETC2 RGBA'});calc()};
+el('file').onchange=async()=>{
+ const file=el('file').files[0];if(!file)return;
+ try{
+ if(file.size>5000000)throw 0;
+ const lines=(await file.text()).trim().split(/\r?\n/);
+ if(!lines.shift().startsWith('sample,MemTotal_KiB,MemAvailable_KiB,')||!lines.length)throw 0;
+ let low=Infinity,peak=0,swap=false,first;
+ lines.forEach((line,i)=>{const a=line.split(',').map(Number);
+ if(!/^\d+(,\d+){8}$/.test(line)||a[0]!==i||!a[1]||a[8]>a[2]||a[2]>a[1])throw 0;
+ if(!i)first=a;
+ if(a[6]!==first[6]||a[7]!==first[7])swap=true;
+ low=Math.min(low,a[8]/1024);peak=Math.max(peak,a[4]/1024)});
+ el('mem').value=low;
+ el('note').textContent=lines.length+' muestras · RAM visible '+(first[1]/1024).toFixed(1)+' MiB · máximo RSS del proceso '+peak.toFixed(1)+' MiB.';
+ reason=swap?'Se detectó intercambio. Repite la medición sin HD.':lines.length<120?'Repite la medición con al menos 120 muestras.':'';
+ }catch(e){reason='CSV inválido o incompleto.';el('mem').value='';el('note').textContent=reason}calc()
+};
+reset();
+</script></html>
