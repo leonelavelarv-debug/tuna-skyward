@@ -13,6 +13,32 @@ inline unsigned flags() {
     return mode;
 }
 constexpr unsigned xfb=1u<<14, clear=1u<<11, mask=0xffffffu;
+inline unsigned batches() {
+    static const unsigned value=[] {
+        const char* e=std::getenv("TUNA_SS_LOTES");
+        return e && *e>='0' && *e<='7' && !e[1] ? unsigned(*e-'0') : 7u;
+    }();
+    return value;
+}
+
+// Solo el modo RGBA8, sin reducción, en las dos regiones medidas a escala 1.
+template<class Item>
+bool direct(const Item& it,unsigned bits,int width,int height) {
+    const auto* c=it.copy;
+    if (!(bits&6) || width!=640 || height!=528 || (c[9]&(xfb|(1u<<9)|(1u<<15))) ||
+        (c[9]&0x78)!=0x60) return false;
+    const unsigned x=c[1]&1023,y=(c[1]>>10)&1023;
+    const unsigned w=(c[2]&1023)+1,h=((c[2]>>10)&1023)+1;
+    if ((bits&2) && (it.copyPixFmt&7)==1 && x==336 && y==224 && w==152 && h==85) return true;
+    return (bits&4) && !(it.copyPixFmt&7) && y==456 && w==32 && h==32 && x<=608 && !(x%32);
+}
+
+struct Segment {
+    unsigned draws=0,programs=0,triangles=0,last=0;
+};
+struct Trace {
+    int64_t bound=0,ready=0,submitted=0;
+};
 enum Action : uint8_t { Write, Dead, Reuse };
 
 // Una ejecución completa en vista plana. Solo se guarda el índice de la
@@ -91,12 +117,20 @@ struct Stats {
     struct Row {
         unsigned ordinal,key,tl,wh,ctrl,pf,count;
         int64_t sum,peak;
+        int64_t bind=0,setup=0,send=0,tail=0;
+        uint64_t draws=0,programs=0,triangles=0;
+        unsigned direct=0,last=0;
     };
     Row rows[256]{};
     unsigned frames=0,dead=0,reused=0,grouped=0,issued=0,overflow=0;
     int64_t planning=0;
+    unsigned tiles=0,post=0,keptState=0;
     template<class Item>
-    void record(unsigned ordinal,const Item& it,int64_t ns) {
+    void record(unsigned ordinal,const Item& it,int64_t start,int64_t ns,
+                const Segment& seg,const Trace& trace,bool blit) {
+        if (blit) {
+            if (it.copyPixFmt&7) ++post; else ++tiles;
+        }
         ++issued;
         const auto* cp=it.copy;
         unsigned key=cp[3]&mask;
@@ -108,7 +142,15 @@ struct Stats {
                 row.wh!=cp[2] || row.ctrl!=cp[9] || row.pf!=it.copyPixFmt) continue;
             ++row.count;
             row.sum+=ns;
-            row.peak=std::max(row.peak,ns);
+            if (ns>row.peak) { row.peak=ns; row.last=seg.last; }
+            row.draws+=seg.draws;
+            row.triangles+=seg.triangles;
+            row.programs+=seg.programs;
+            row.direct+=blit;
+            row.bind+=trace.bound-start;
+            row.setup+=trace.ready-trace.bound;
+            row.send+=trace.submitted-trace.ready;
+            row.tail+=start+ns-trace.submitted;
             return;
         }
         ++overflow;
@@ -117,6 +159,8 @@ struct Stats {
         if (++frames<120) return;
         port_log("[ss-copias] modo=%u n=%u color=%u omitidas=%u reutilizadas=%u agrupadas=%u plan_ms=%.3f sin_detalle=%u",
                  flags(),frames,issued,dead,reused,grouped,planning/(1e6*frames),overflow);
+        port_log("[ss-lotes] modo=%u n=%u blit32=%u blit152=%u estado_conservado=%u",
+                 batches(),frames,tiles,post,keptState);
         for (unsigned rank=1;rank<=3;++rank) {
             auto* r=std::max_element(rows,rows+256,[](const Row& a,const Row& b){return a.sum<b.sum;});
             if (!r->count || !r->sum) break;
@@ -124,10 +168,16 @@ struct Stats {
                      rank,r->ordinal,r->key,r->tl&1023,(r->tl>>10)&1023,(r->wh&1023)+1,((r->wh>>10)&1023)+1,
                      (r->ctrl>>9)&1,((r->ctrl>>4)&7)|(r->ctrl&8),r->pf&7,r->count,
                      r->sum/(1e6*frames),r->sum/(1e6*r->count),r->peak/1e6);
+            const double unit=1.0/(r->count*1e6);
+            port_log("[ss-tramo] top=%u dst=%06x blits=%u lotes=%.2f triangulos=%.1f programas=%.2f ultimo_GL_pico=%u "
+                     "destino_ms=%.3f estado_ms=%.3f envio_ms=%.3f cierre_ms=%.3f",
+                     rank,r->key,r->direct,double(r->draws)/r->count,double(r->triangles)/r->count,
+                     double(r->programs)/r->count,r->last,r->bind*unit,r->setup*unit,r->send*unit,r->tail*unit);
             r->sum=0;
         }
         std::fill_n(rows,256,Row{});
         frames=dead=reused=grouped=issued=overflow=0;
+        tiles=post=keptState=0;
         planning=0;
     }
 };

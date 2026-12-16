@@ -36,7 +36,7 @@ GXDIR="$WS/$RT/tuna_gx"
   && grep -q 'TunaSSPrepareScratch' "$GXDIR/src/gl_renderer.cpp" \
   && grep -q 'dst8 | src8' "$GXDIR/src/gl_shadergen.cpp" \
   || { echo "Falta la copia de Tuna GX con Z24 y OR RGB8. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
-[ -s "$GXDIR/src/ss_copies.h" ] && grep -q 'ss_copies::stats.finish' "$GXDIR/src/gl_renderer.cpp" \
+[ -s "$GXDIR/src/ss_copies.h" ] && grep -q 'ss_copies::direct' "$GXDIR/src/gl_renderer.cpp" \
   && grep -q 'ss_render::profile.finish' "$GXDIR/src/gl_renderer.cpp" \
   || { echo "Falta el renderizador H700. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 lang=$(grep 'PPC_NATIVE_OVERRIDE_VOID(.*TunaSS_Idioma_' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp") \

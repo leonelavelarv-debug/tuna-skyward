@@ -91,6 +91,24 @@ Cada 120 ejecuciones, `[ss-copias]` indica el total de copias de color emitidas,
 
 Para comparar en la consola recorre la misma zona durante dos minutos por modo. Gira la cámara, entra y sal de un interior y abre el menú. Comprueba suelo, sombras y transiciones. Compara `[ss-efb]` p50 y p95, `[ss-render]` color, `[ss-copias]` y FPS renderizados.
 
+### Lotes y transferencias directas en la Mali-G31
+
+El modo predeterminado es `TUNA_SS_LOTES=7`. Para comparar, escribe `TUNA_SS_LOTES=0` en `tunaskyward/env.txt` y reinicia. Deja igual `TUNA_SS_RENDER` y `TUNA_SS_COPIAS`. El registro por etapa y la separación de lotes al cambiar el formato del EFB se mantienen en ambos modos.
+
+| Suma | Función |
+|---|---|
+| 1 | Compara los bits efectivos del sampler GLES y omite las diferencias de escritura de profundidad cuando la prueba Z está apagada. Conserva programa, VAO y estados compatibles al hacer una transferencia directa. |
+| 2 | Usa `glBlitFramebuffer` para la región de 152 × 85 en (336, 224) en RGBA6, con salida de formato GX 6. |
+| 4 | Usa la misma ruta en los cuadros de 32 × 32 alineados en la fila 456 en RGB8. El muestreo devuelve alfa 1 con el swizzle de la textura. |
+
+Las dos rutas de copia requieren EFB de 640 × 528, vista plana y copia sin reducción ni conversión de intensidad. Los destinos conservan direcciones independientes para no mezclar bordes, modos de repetición ni vidas útiles. Los borrados se ejecutan tras copiar. La copia de profundidad, las capturas de diagnóstico y los demás formatos siguen su ruta anterior.
+
+En `launcher.log`, `[ss-lotes]` cuenta las transferencias y las veces que se conservó estado. Cada línea `[ss-tramo]` acompaña a una de las tres copias con mayor tiempo acumulado. Muestra las medias de lotes, triángulos y cambios de programa desde la copia anterior. `ultimo_GL_pico` es el identificador GL del último programa usado en ese tramo antes de la muestra más lenta. El identificador solo tiene sentido dentro del proceso y vale 0 si no hubo dibujos.
+
+Los tiempos medios por llamada incluyen la selección y el enlace del destino, la preparación del estado, el envío del dibujo o blit y el cierre, incluidos los borrados. Son tiempos del hilo de render. La GPU puede terminar trabajo previo durante cualquiera de estas etapas. No se fuerza una espera para medir.
+
+Prueba el mismo recorrido dos minutos con 7 y dos con 0. Guarda cada registro antes del siguiente inicio. Compara los FPS renderizados, `[ss-efb]` p50 y p95, `[ss-render]` y `[ss-tramo]`. Revisa sombras, transparencias y efectos de desenfoque al girar la cámara. Si solo cambia la etapa que acumula la espera y el cuadro completo no mejora, no cuentes esa diferencia como ganancia.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

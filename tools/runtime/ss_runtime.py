@@ -723,6 +723,18 @@ GX_TEX_EDITS = {
                 }""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
+        ("    if (a.uid != b.uid || a.prim != b.prim", """    if (a.copyPixFmt!=b.copyPixFmt) return false;
+    if (a.uid != b.uid || a.prim != b.prim""", "separar formatos del EFB"),
+        ("a.depthWrite != b.depthWrite", "((a.depthTest || !(ss_copies::batches()&1)) && a.depthWrite != b.depthWrite)", "profundidad inactiva"),
+        ("""                it.texMode0[t] = used ? bp[m0[t]] : 0;
+                it.texMode1[t] = used ? bp[m0[t] + 4] : 0;""",
+         """                it.texMode0[t] = used ? bp[m0[t]] : 0;
+                it.texMode1[t] = used ? bp[m0[t] + 4] : 0;
+                if (ss_copies::batches()&1) {
+                    // sampler() consume 8 y 16 bits. El sesgo del shader sigue en el registro GX.
+                    it.texMode0[t]&=0xffu;
+                    it.texMode1[t]&=0xffffu;
+                }""", "comparar únicamente los bits del sampler GLES"),
         ("struct CopyTex {", "struct CopyTex {\n    GLenum format = GL_RGBA8;", "tipo de destino EFB"),
         ("    CopyTex& copyTex(u64 key, int w, int h);",
          "    GLint ssPairLoc=-1;\n    CopyTex& copyTex(u64 key, int w, int h, GLenum format=GL_RGBA8);", "firma de copias"),
@@ -734,18 +746,39 @@ GX_TEX_EDITS = {
         ("        CopyTex& dst = copyTex(copyKey(copySlot, (cp[3] & 0xFFFFFF) << 5), dw, dh);", "", "posponer hasta conocer los canales"),
         ("        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);",
          """        const bool compact=(ss_render::flags() & 1) && !dumpingCopies && !vr;
-        const GLenum format=compact ? ss_render::format(mode) : GLenum(GL_RGBA8);
+        const GLenum format=ssDirect && !(it.copyPixFmt&7) ? ss_render::opaque :
+                            (compact ? ss_render::format(mode) : GLenum(GL_RGBA8));
+        if (ssDirect) glActiveTexture(GL_TEXTURE0);
         CopyTex& dst=copyTex(copyKey(copySlot,(cp[3]&0xFFFFFF)<<5),dw,dh,format);
         ss_render::profile.saved+=uint64_t(dw)*dh*(4-ss_render::bpp(dst.format));
-        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);""", "destino R8 o RG8"),
+        if (ssDirect) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,src.fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,dst.fbo);
+            if (ssTrace) ssTrace->bound=port_host_time_ns();
+            const GLenum attachment=GL_COLOR_ATTACHMENT0;
+            glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER,1,&attachment);
+            glDisable(GL_SCISSOR_TEST);
+            if (ssTrace) ssTrace->ready=port_host_time_ns();
+            // Memoria GX de arriba hacia abajo. El blit invierte el eje vertical.
+            glBlitFramebuffer(sx0,sy1,sx1,sy0,0,0,dw,dh,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+        if (ssTrace) ssTrace->bound=port_host_time_ns();""", "destino del blit o del shader"),
+        ("""        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (dumpingCopies && copyDumpDir) {""",
+         """        if (ssTrace) ssTrace->ready=port_host_time_ns();
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+        if (ssTrace) ssTrace->submitted=port_host_time_ns();
+        if (dumpingCopies && copyDumpDir) {""", "medir envío de copia"),
         ("        glBindTexture(GL_TEXTURE_2D, src.color);",
          "        glBindTexture(GL_TEXTURE_2D, compact && zcopy ? src.depth : src.color);", "solo origen Z"),
         ("        glBindTexture(GL_TEXTURE_2D, src.depth);",
          "        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);", "solo origen color"),
         ("    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr);",
-         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false);", "firma de grupo"),
+         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr);", "firma de grupo"),
         ("void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr) {",
-         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped) {", "grupo de color"),
+         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace) {", "grupo de color"),
         ("""        glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -774,8 +807,10 @@ GX_TEX_EDITS = {
         ("    int stopAfter = gDebugStopAfterDraws;",
          """    int stopAfter = gDebugStopAfterDraws;
     static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
-    const unsigned ssMode=(!eye && !dumpingCopies && !noCopies && stopAfter<0 &&
-                           hudMode==HudMode::Inline) ? ss_copies::flags() : 0;
+    const bool ssFlat=!eye && !dumpingCopies && !noCopies && stopAfter<0 && hudMode==HudMode::Inline;
+    const unsigned ssMode=ssFlat ? ss_copies::flags() : 0;
+    const unsigned ssBatches=ssFlat ? ss_copies::batches() : 0;
+    ss_copies::Segment ssSegment;
     ss_copies::Plan ssPlan;
     unsigned ssOrdinal=0;
     const Item* ssGroupNext=nullptr;
@@ -796,12 +831,14 @@ GX_TEX_EDITS = {
             const Item* next=&it+1;
             const bool adjacent=next!=items.data()+items.size() && next->type==IT_COPY &&
                                 next->copyPixFmt==it.copyPixFmt;
-            const bool group=ssGroupNext==&it && phase==ss_render::Color;
+            const bool direct=action==ss_copies::Write && ss_copies::direct(it,ssBatches,cur->width,cur->height);
+            ss_copies::Trace trace;
+            const bool group=!direct && ssGroupNext==&it && phase==ss_render::Color;
             ssGroupNext=nullptr;
             if (action==ss_copies::Write) {
-                doCopy(it,*cur,r,eye!=nullptr,group);
+                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr);
                 if (group) ++ss_copies::stats.grouped;
-                if ((ssMode&4) && adjacent && phase==ss_render::Color && !(it.copy[9]&ss_copies::clear))
+                if (!direct && (ssMode&4) && adjacent && phase==ss_render::Color && !(it.copy[9]&ss_copies::clear))
                     ssGroupNext=next;
             } else if (action==ss_copies::Dead) ++ss_copies::stats.dead;
             else ++ss_copies::stats.reused;
@@ -815,7 +852,20 @@ GX_TEX_EDITS = {
                 const auto ns=port_host_time_ns()-ssCopyStart;
                 ss_render::profile.ns[phase]+=ns;
                 ++ss_render::profile.calls[phase];
-                if (phase==ss_render::Color) ss_copies::stats.record(ssOrdinal,it,ns);
+                if (phase==ss_render::Color)
+                    ss_copies::stats.record(ssOrdinal,it,ssCopyStart,ns,ssSegment,trace,direct);
+            }
+            ssSegment={};
+            if (direct && (ssBatches&1)) {
+                // Un blit no toca programa, VAO, mezcla ni samplers. copyTex puede
+                // eliminar un nombre GL ligado a cualquier unidad y crear otro.
+                std::fill_n(gs.tex,8,~0u);
+                gs.unit=0;
+                gs.scissorOn=-1;
+                gs.sc[2]=-1;
+                gs.depthMask=gs.colorMask=-1;
+                ++ss_copies::stats.keptState;
+                continue;
             }""", "agrupar copias EFB"),
         ("    std::vector<u32> indices;", "    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
         ("    put(2, GL_ELEMENT_ARRAY_BUFFER, p.indices.data(), p.indices.size() * 4);",
@@ -824,9 +874,12 @@ GX_TEX_EDITS = {
     if (p.ssSmall) put(2,GL_ELEMENT_ARRAY_BUFFER,ssShort.data(),ssShort.size()*2);
     else put(2,GL_ELEMENT_ARRAY_BUFFER,p.indices.data(),p.indices.size()*4);""", "subida de índices"),
         ("            glUseProgram(prog);\n            lastProgram = prog;",
-         "            ++ss_render::profile.programs;\n            glUseProgram(prog);\n            lastProgram = prog;", "medición de programas"),
+         "            ++ssSegment.programs;\n            ++ss_render::profile.programs;\n            glUseProgram(prog);\n            lastProgram = prog;", "medición de programas"),
         ("        glDrawElements(it.prim, (GLsizei)it.idxCount, GL_UNSIGNED_INT, (const void*)((uintptr_t)it.idxOffset * 4));",
-         """        ++ss_render::profile.draws;
+         """        ++ssSegment.draws;
+        ssSegment.last=prog;
+        if (it.prim==GL_TRIANGLES) ssSegment.triangles+=it.idxCount/3;
+        ++ss_render::profile.draws;
         const bool small=this->cur->ssSmall;
         glDrawElements(it.prim,(GLsizei)it.idxCount,small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
                        (const void*)(uintptr_t(it.idxOffset)*(small ? 2 : 4)));""", "dibujo de índices"),

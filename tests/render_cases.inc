@@ -6,6 +6,158 @@ namespace gpu {
 bool isKeptEfbCopy(u32) { return false; }
 }
 
+// Comparar los píxeles muestreados (incluido el alfa) con el shader original.
+// Misma dirección reciclada en varios formatos y tamaños del registro H700.
+static void batchCases(Renderer::Impl& im, Renderer& r, EfbTarget& src) {
+    const unsigned mode=ss_copies::batches();
+    Item x{},y{};
+    x.type=y.type=IT_DRAW;
+    y.depthWrite=1;
+    assert(sameBatchState(x,y)==bool(mode&1));
+    x.depthTest=y.depthTest=1;
+    assert(!sameBatchState(x,y));
+    y=x;
+    y.copyPixFmt=1;
+    assert(!sameBatchState(x,y));
+    auto out=r.createTarget(152,85);
+    std::vector<uint32_t> noise(640*528);
+    uint32_t seed=42;
+    for (auto& value:noise) value=seed=1664525u*seed+1013904223u;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D,src.color);
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,528,GL_RGBA,GL_UNSIGNED_BYTE,noise.data());
+    for (int tile:{1,0,1,0}) {
+        const int w=tile?32:152, h=tile?32:85, left=tile?160:336, top=tile?456:224;
+        Item it{};
+        it.type=IT_COPY;
+        it.copy[1]=left|(top<<10);
+        it.copy[2]=(w-1)|((h-1)<<10);
+        it.copy[3]=0x4d6cd;
+        it.copy[9]=6<<4;
+        it.copyPixFmt=tile?0:1;
+        assert(ss_copies::direct(it,7,640,528));
+        assert(!ss_copies::direct(it,0,640,528));
+        assert(!ss_copies::direct(it,7,320,264));
+        for (unsigned bit:{1u<<9,1u<<14,1u<<15,1u<<4}) {
+            auto other=it;
+            other.copy[9]|=bit;
+            assert(!ss_copies::direct(other,7,640,528));
+        }
+        auto depth=it;
+        depth.copyPixFmt=3;
+        assert(!ss_copies::direct(depth,7,640,528));
+        auto read=[&](bool blit) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(0,0,1,1);
+            glColorMask(0,0,0,0);
+            ss_copies::Trace trace;
+            im.doCopy(it,src,r,false,false,blit,&trace);
+            assert(trace.bound && trace.bound<=trace.ready && trace.ready<=trace.submitted);
+            auto& c=im.copies.at(copyKey(0,it.copy[3]<<5));
+            assert(c.format==((blit && tile)?ss_render::opaque:GL_RGBA8));
+            glColorMask(1,1,1,1);
+            glBindFramebuffer(GL_FRAMEBUFFER,out.fbo);
+            glViewport(0,0,w,h);
+            glUseProgram(im.copyProgram);
+            glBindVertexArray(im.copyVao);
+            glActiveTexture(GL_TEXTURE0);
+            glBindSampler(0,0);
+            glBindTexture(GL_TEXTURE_2D,c.tex);
+            glUniform4f(im.copyRectLoc,0,0,1,1);
+            glUniform1i(im.copyDepthLoc,0);
+            glUniform1i(im.copyModeLoc,0);
+            glUniform1i(im.ssPairLoc,0);
+            glUniform1i(sTunaSSAlphaOneLoc,0);
+            glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+            std::vector<uint32_t> result(w*h);
+            glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,result.data());
+            assert(glGetError()==GL_NO_ERROR);
+            return result;
+        };
+        auto ref=read(false), fast=read(true);
+        assert(ref==fast);
+        for (int j=0;j<h;++j) for (int i=0;i<w;++i)
+            assert(fast[j*w+i]==(noise[(528-top-h+j)*640+left+i]|(tile?0xff000000u:0u)));
+    }
+    r.destroyTarget(out);
+    Item tile{},post{};
+    tile.type=post.type=IT_COPY;
+    tile.copy[1]=160|(456<<10);
+    tile.copy[2]=31|(31<<10);
+    tile.copy[3]=77;
+    tile.copy[9]=(6<<4)|ss_copies::clear;
+    tile.copyCmode=24;
+    post.copy[1]=336|(224<<10);
+    post.copy[2]=151|(84<<10);
+    post.copy[3]=78;
+    post.copy[9]=6<<4;
+    post.copyPixFmt=1;
+    im.cur->items={tile};
+    im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+    GLint fbo=-1;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING,&fbo);
+    assert(GLuint(fbo)==src.fbo);
+    uint32_t pixel=~0u;
+    glReadPixels(160,50,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&pixel);
+    assert(pixel==0);
+    im.cur->items={post};
+    im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+    auto& stats=ss_copies::stats;
+    assert(stats.tiles==unsigned(bool(mode&4)) && stats.post==unsigned(bool(mode&2)));
+    assert(stats.keptState==((mode&1)?stats.tiles+stats.post:0));
+    assert(glGetError()==GL_NO_ERROR);
+    // Dos dibujos iguales en torno a un blit con borrado parcial. Comprobar
+    // el programa reutilizado y el recorte y la máscara restaurados.
+    const char* vs=R"(#version 320 es
+layout(location=0) in vec3 pos;
+void main(){gl_Position=vec4(pos,1.0);})";
+    const char* fs=R"(#version 320 es
+precision highp float;
+out vec4 c;
+void main(){c=vec4(1,0,0,1);})";
+    GLuint program=linkProgram(compileShader(GL_VERTEX_SHADER,vs),compileShader(GL_FRAGMENT_SHADER,fs));
+    assert(program);
+    im.cur->uids.resize(1);
+    glGenBuffers(1,&im.vbo);
+    glGenBuffers(1,&im.ibo);
+    float verts[]={-1,-1,0,3,-1,0,-1,3,0};
+    uint32_t idx[]={0,1,2};
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER,im.vbo);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(verts),verts,GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,im.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(idx),idx,GL_STATIC_DRAW);
+    Item draw{};
+    draw.type=IT_DRAW;
+    draw.prim=GL_TRIANGLES;
+    draw.program=program;
+    draw.idxCount=3;
+    draw.copyPixFmt=1;
+    draw.vp[2]=640;
+    draw.vp[3]=528;
+    draw.sc[0]=336;
+    draw.sc[1]=224;
+    draw.sc[2]=340;
+    draw.sc[3]=228;
+    draw.colorMask=15;
+    post.copy[9]|=ss_copies::clear;
+    post.copyCmode=8;
+    im.cur->items={draw,post,draw};
+    const auto before=ss_render::profile.programs;
+    im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+    assert(ss_render::profile.programs-before==((mode&3)==3 ? 1u : 2u));
+    unsigned char rgba[8]{};
+    glReadPixels(339,302,2,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    assert(rgba[0]==255 && rgba[1]==0 && rgba[2]==0 && rgba[3]==255);
+    assert(rgba[4]==0 && rgba[5]==0 && rgba[6]==0);
+    assert(glGetError()==GL_NO_ERROR);
+    glDeleteBuffers(1,&im.ibo);
+    glDeleteBuffers(1,&im.vbo);
+    glDeleteProgram(program);
+    for(int j=stats.frames;j<120;++j) stats.finish();
+    printf("OK blit y muestreo exacto, lotes=%u\n",mode);
+}
+
 // Ejecutar la lista real. El primer destino se sobrescribe, el segundo se
 // usa dos veces y un borrado entre copias debe modificar el color posterior.
 static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
@@ -49,6 +201,7 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     }
     printf("OK replay GLES modo=%u emitidas=%u omitidas=%u reutilizadas=%u agrupadas=%u\n",
            mode,stats.issued,stats.dead,stats.reused,stats.grouped);
+    batchCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }
 // Se compara la lectura como textura, porque glReadPixels por sí solo

@@ -17,6 +17,9 @@ inline unsigned flags() {
     return value;
 }
 
+// Etiqueta de la reserva. Se almacena como RGBA8, pero en RGB8_Z24
+// las lecturas del juego deben devolver alfa 1 incluso después de un blit.
+constexpr GLenum opaque=0xFFFFFFFFu;
 inline GLenum format(int mode) {
     switch (mode) {
         case 2: case 4: case 6: case 7: case 8: return GL_R8;
@@ -26,6 +29,11 @@ inline GLenum format(int mode) {
 }
 inline unsigned bpp(GLenum fmt) { return fmt==GL_R8 ? 1 : fmt==GL_RG8 ? 2 : 4; }
 inline void storage(GLenum fmt,int w,int h) {
+    if (fmt==opaque) {
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,w,h);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_A,GL_ONE);
+        return;
+    }
     glTexStorage2D(GL_TEXTURE_2D,1,fmt,w,h);
     if (fmt!=GL_RGBA8) {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_G,GL_RED);
