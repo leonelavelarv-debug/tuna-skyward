@@ -42,9 +42,32 @@ También se admiten `TUNA_COLOR=astc`, `etc2` y `auto`. Si el controlador gráfi
 
 ## Cómo comprobarlo
 
-1. Busca en `tunaskyward/launcher.log` las líneas con `[ss-tex]`. Deben aparecer entradas disponibles y después `aciertos=1`. Hay otro resumen cada 128 aciertos. Una entrada disponible puede ser una cadena parcial de niveles. Las consultas cuentan creaciones que llegan al lector del paquete.
+1. Busca en `tunaskyward/launcher.log` las líneas con `[ss-tex]` y `[ss-cache]`. Con el paquete instalado debe aparecer el número de entradas disponibles. Una entrada puede ser una cadena parcial de niveles. Comprueba que aumenten los pedidos y las lecturas listas al cargar nuevas zonas.
 2. Entra al selector de partida y revisa las letras y los bordes transparentes. Carga una zona, gira la cámara y aléjate de una pared para comprobar los niveles de detalle. Revisa el agua y los efectos durante una transición.
 3. Para comparar, añade `TUNA_SS_TEXTURAS=0` a `tunaskyward/env.txt`, reinicia y repite el recorrido en las mismas condiciones. Quita la línea y reinicia para volver al paquete. Compara los tirones de carga y el tiempo de cuadro además de los FPS.
+
+## Caché asíncrona en H700
+
+El lector está activo por defecto. Conserva el paquete existente en `recursos/texturas.tgx` y su resolución. Para actualizar un proyecto ya preparado, ejecuta en WSL desde la raíz del repositorio.
+
+```bash
+bash scripts/preparar_runtime.sh && bash scripts/compilar_aarch64.sh
+```
+
+Despliega con el juego cerrado. No hace falta cocinar el paquete otra vez. Para una comparación directa pon `TUNA_SS_ASYNC=0` en `tunaskyward/env.txt` y reinicia. Así se recuperan la lectura síncrona y la política anterior de limpieza. Quita la línea para volver a la versión asíncrona. Con `TUNA_SS_TEXTURAS=0` o `PETARI_DUMP` se omite esta ruta.
+
+El hilo auxiliar abre el archivo, lee el índice y verifica los datos. El grabador solicita las imágenes disponibles y conserva una copia de los bytes GX y de la paleta. Si la lectura llega tarde o falla, el hilo de subida decodifica esa copia y conserva la imagen resultante hasta su expulsión. Si faltan el índice o la entrada, se usa directamente el camino GX existente. Las llamadas GLES siguen en el contexto de subida original. La decodificación de respaldo y la subida de una textura grande todavía pueden costar tiempo.
+
+La cola acepta hasta 256 trabajos en espera y reserva como máximo 8 MiB para datos pendientes, incluidos respaldo y destino TGX. Cada 15 cuadros, el grabador descuenta los pendientes de 8 MiB y conserva las imágenes inactivas más recientes que quepan. Descarta las de más de 180 cuadros y retiene hasta 1024 entradas inactivas. Los cuadros en vuelo mantienen referencias propias. Las imágenes activas, los objetos internos del controlador, el índice y los metadatos quedan fuera de ese presupuesto. La suma de inactivas y solicitudes nuevas puede superar temporalmente el objetivo entre limpiezas.
+
+Con el paquete abierto, el lector consulta `MemAvailable` aproximadamente cada segundo. Si baja de 144 MiB deja de admitir solicitudes, usa GX y reduce a cero el objetivo de imágenes inactivas en el próximo barrido. Vuelve a admitir trabajo a partir de 160 MiB. La medida permite reaccionar a la presión sostenida. La muestra puede perder picos cortos.
+
+### Validación en consola
+
+1. Repite la misma ruta con el mismo paquete, con y sin `TUNA_SS_ASYNC=0`. Reinicia entre pruebas. Compara también la segunda vuelta al mismo lugar.
+2. Revisa las líneas `[ss-cache]` cada 120 cuadros grabados. `pedidos`, `listos`, `tarde`, `sin_TGX`, `descartes`, `errores` y `expulsiones` son acumulados. Un cuadro descartado puede dejar un pedido sin consumir. `descartes` cuenta rechazos por límites o presión. `sin_TGX` también incluye el arranque mientras se lee el índice.
+3. `pend_KiB` y `pico_KiB` informan de las reservas de la cola. `activas_KiB` e `inactivas_KiB` estiman las imágenes únicas de la caché por sus datos de píxeles. `presion=1` indica memoria baja. Usa el [medidor de memoria](PRESUPUESTO_HD.md) para el margen del sistema.
+4. Comprueba suelo, fuentes, paletas, menús y transiciones. Si aumentan los tirones, aparece corrupción o dominan las llegadas tardías, recupera el lector anterior con `TUNA_SS_ASYNC=0` y conserva ambos registros. En PC, `bash scripts/test_gles.sh` prueba una lectura bloqueada, corrupción y subida de mipmaps sobre Mesa con datos sintéticos.
 
 ## Alcance técnico
 

@@ -1,5 +1,5 @@
 // Paquete de tunacook/gpu.py. Solo se consulta al crear una imagen en
-// Tuna GX. No se hacen lecturas por draw ni se guarda una segunda caché.
+// Tuna GX. Tras publicar el índice, buscar una entrada no toca el disco.
 #pragma once
 #include <algorithm>
 #include <atomic>
@@ -103,34 +103,48 @@ public:
     Pack& operator=(const Pack&) = delete;
     ~Pack() { if (fd>=0) close(fd); }
 
-    template<class Image, class Key>
-    bool get(Image& img, const Key& k, uint64_t hash) {
-        if (fd<0) return false;
+    bool available() const { return fd >= 0; }
+
+    template<class Key>
+    const Entry* find(const Key& k, uint64_t hash) const {
+        if (fd<0) return nullptr;
         const auto tag = uint16_t(k.fmt | (k.tlutFmt<<8));
         const auto wanted = std::make_tuple(hash,k.width,k.height,tag,k.levels);
         const auto pos = std::lower_bound(index.begin(),index.end(),wanted,
             [](const Entry& e,const auto& value){return e.key()<value;});
-        ++queries;
-        if (pos==index.end() || pos->key()!=wanted) return false;
+        if (pos==index.end() || pos->key()!=wanted) return nullptr;
         const Entry& e=*pos;
-        if (e.codec==ASTC4 && !astc.load(std::memory_order_relaxed)) return false;
-        if (!e.width || e.width>1024 || !e.height || e.height>1024 || !e.levels || e.levels>11) return false;
-        size_t bytes=0, rgba=0;
-        unsigned w=e.width, h=e.height;
-        for (unsigned l=0; l<e.levels; ++l) {
-            bytes += levelBytes(e.codec,w,h);
-            rgba += w*h*4;
-            w = std::max(1u,w/2);
-            h = std::max(1u,h/2);
-        }
+        if (e.codec==ASTC4 && !astc.load(std::memory_order_relaxed)) return nullptr;
+        if (!e.width || e.width>1024 || !e.height || e.height>1024 || !e.levels || e.levels>11) return nullptr;
+        return &e;
+    }
+
+    static size_t size(const Entry& e, unsigned code) {
+        size_t bytes=0;
+        for (unsigned l=0;l<e.levels;++l)
+            bytes+=levelBytes(code,std::max(1u,unsigned(e.width)>>l),std::max(1u,unsigned(e.height)>>l));
+        return bytes;
+    }
+
+    bool load(const Entry& e, std::vector<uint32_t>& pixels) const {
+        const size_t bytes=size(e,e.codec);
         if (!bytes || e.offset<sizeof(Header) || e.offset>limit || bytes>limit-e.offset) return false;
-        // Es el mismo buffer transitorio que se libera tras la subida a GLES.
-        img.rgba.resize((bytes+3)/4);
-        if (!readAt(img.rgba.data(),bytes,e.offset) ||
-            digest(reinterpret_cast<const uint8_t*>(img.rgba.data()),bytes)!=e.check) {
+        pixels.resize((bytes+3)/4);
+        return readAt(pixels.data(),bytes,e.offset) &&
+            digest(reinterpret_cast<const uint8_t*>(pixels.data()),bytes)==e.check;
+    }
+
+    template<class Image, class Key>
+    bool get(Image& img, const Key& k, uint64_t hash) {
+        ++queries;
+        const Entry* found=find(k,hash);
+        if (!found) return false;
+        const Entry& e=*found;
+        if (!load(e,img.rgba)) {
             if (!errors++) std::fprintf(stderr,"[ss-tex] datos dañados, recuperando desde GX\n");
             return false;
         }
+        const size_t bytes=size(e,e.codec), rgba=size(e,RGBA8);
         img.width=e.width;
         img.height=e.height;
         img.levels=e.levels;
@@ -148,19 +162,17 @@ public:
 // El mismo material puede aparecer en varias direcciones de la RAM de Wii.
 // Conservar únicamente referencias débiles, sin prolongar la vida en la GPU.
 template<class Image>
-class SharedPack {
+class WeakImages {
     struct Slot {
         std::weak_ptr<Image> image;
         uint64_t hash=0;
         uint32_t fmt=0, palette=0;
     };
     Slot slots[512];
-    Pack pack;
 
 public:
-    explicit SharedPack(Hash fn) : pack(fn) {}
     template<class Key>
-    bool get(std::shared_ptr<Image>& image, const Key& k, uint64_t hash) {
+    bool reuse(std::shared_ptr<Image>& image, const Key& k, uint64_t hash) {
         auto& slot = slots[hash % 512];
         if (slot.hash==hash && slot.fmt==k.fmt && slot.palette==k.tlutFmt) {
             auto live=slot.image.lock();
@@ -170,8 +182,25 @@ public:
             }
         }
         image=std::make_shared<Image>();
+        return false;
+    }
+    template<class Key>
+    void keep(const std::shared_ptr<Image>& image, const Key& k, uint64_t hash) {
+        slots[hash % 512]={image,hash,k.fmt,k.tlutFmt};
+    }
+};
+
+template<class Image>
+class SharedPack {
+    Pack pack;
+    WeakImages<Image> slots;
+public:
+    explicit SharedPack(Hash fn) : pack(fn) {}
+    template<class Key>
+    bool get(std::shared_ptr<Image>& image, const Key& k, uint64_t hash) {
+        if (slots.reuse(image,k,hash)) return true;
         if (!pack.get(*image,k,hash)) return false;
-        slot={image,hash,k.fmt,k.tlutFmt};
+        slots.keep(image,k,hash);
         return true;
     }
 };

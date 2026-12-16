@@ -14,7 +14,7 @@ sed -n '/static const char\* kCopyVs =/,/^)";/p; /static const char\* kCopyFs =/
 TUNA_DEBUG=0 PETARI_GLVIS= EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/test"
 
 # Enlazar únicamente las rutinas de EFB del renderer generado.
-"${CXX:-c++}" -std=c++20 -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
+"${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
   -I"$GX/include" -I"$GX/src" "$ROOT/tests/gles_efb.cpp" -Wl,--gc-sections \
   -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/efb"
 for mode in 0 1 2 3; do
@@ -22,7 +22,13 @@ for mode in 0 1 2 3; do
 done
 
 # Comparar los triángulos y el estado de los vértices con el camino original.
-"${CXX:-c++}" -std=c++20 -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
+"${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
   -I"$GX/include" -I"$GX/src" "$ROOT/tests/gx_mallas.cpp" "$GX/src/tex_decode.cpp" \
   "$GX/src/gl_shadergen.cpp" -Wl,--gc-sections -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/mallas"
 env -u PETARI_DLCHECK -u PETARI_NODLCACHE -u PETARI_GLITEMS TUNA_SS_MALLAS=1 TUNA_DEBUG=0 "$tmp/mallas"
+
+# El lector no usa GL. Al preparar, comprobar las dos rutas de subida.
+"${CXX:-c++}" -std=c++20 -O1 -pthread -I"$GX/src" -I"$ROOT/tunacook" \
+  "$ROOT/tests/gx_stream.cpp" "$GX/src/tex_decode.cpp" -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/stream"
+env -u PETARI_DUMP TUNA_SS_ASYNC=1 TUNA_SS_TEXTURAS=1 EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" \
+  "$tmp/stream" "$tmp/fixture"

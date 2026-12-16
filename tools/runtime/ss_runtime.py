@@ -605,7 +605,11 @@ GX_TEX_EDITS = {
     "gx_record.h": (
         ("    WordBuffer verts;","    WordBuffer verts;\n    std::vector<std::shared_ptr<const std::vector<uint16_t>>> ssIndices;", "índices por cuadro"),
         ("        verts.clear();","        verts.clear();\n        ssIndices.clear();", "soltar índices"),
-        ("struct TexImage {", "struct TexImage {\n    uint8_t ssCodec = 0; // 0 = RGBA8 original", "codec GPU"),
+        ("namespace gpu {", "namespace ss_tex { struct Request; }\nnamespace gpu {", "solicitud de lectura"),
+        ("struct TexImage {", """struct TexImage {
+    std::shared_ptr<ss_tex::Request> ssRequest;
+    std::atomic<uint32_t> ssBytes{0};
+    uint8_t ssCodec = 0; // 0 = RGBA8 original""", "codec GPU"),
     ),
     "gx_recorder.cpp": (
         ("struct DlEntry {", "struct DlEntry {\n    ss_mesh::Mesh mesh;", "malla de la lista"),
@@ -660,11 +664,48 @@ GX_TEX_EDITS = {
             ssLists = ssSaved = ssWords = ssTotal = ssCommands = 0;
         }""", "medir geometría"),
         ("                    entries++;", "                    entries++;\n                    if (e.mesh.indices) bytes += 2 * e.mesh.indices->capacity();", "medir memoria de índices"),
-        ('#include "tex_decode.h"', '#include "tex_decode.h"\n#include "ss_textures.h"\n#include "ss_mesh.h"', "lector de texturas"),
+        ('#include "tex_decode.h"', '#include "tex_decode.h"\n#include "ss_stream.h"\n#include "ss_mesh.h"', "lector de texturas"),
+        ("""            if (ci) {
+                u32 entries = fmt == TF_CI4 ? 16 : fmt == TF_CI8 ? 256 : 16384;
+                h ^= hashBytes(tlutMem + (key.tlutAddr & (sizeof(tlutMem) - 1)), entries * 2) * 31;
+            }""", """            const size_t palBytes = ci ? (fmt == TF_CI4 ? 32 : fmt == TF_CI8 ? 512 : 32768) : 0;
+            const u8* pal = tlutMem + key.tlutAddr;
+            std::vector<u16> wrapped;
+            if (palBytes) {
+                const size_t tail=sizeof(tlutMem)-key.tlutAddr;
+                if (palBytes>tail) {
+                    wrapped.resize(palBytes/2);
+                    memcpy(wrapped.data(),pal,tail);
+                    memcpy(wrapped.data()+tail/2,tlutMem,palBytes-tail);
+                    pal=reinterpret_cast<const u8*>(wrapped.data());
+                }
+                h ^= hashBytes(pal,palBytes) * 31;
+            }""", "paleta acotada de la solicitud"),
+        ("    void decode(TexImage& img, const u8* src, const TexKey& key) {",
+         "    void decode(TexImage& img, const u8* src, const TexKey& key, const u8* pal) {", "paleta en decodificación"),
+        ("        const u16* tlut = (const u16*)(tlutMem + (key.tlutAddr & (sizeof(tlutMem) - 1)));",
+         "        const u16* tlut = reinterpret_cast<const u16*>(pal);", "misma paleta para GX y TGX"),
+        ("    Recorder() {", """    static ss_tex::Stream<TexImage>& stream() {
+        static ss_tex::Stream<TexImage> cache(hashBytes);
+        return cache;
+    }
+
+    Recorder() {
+        if (ss_tex::streaming()) (void)stream();""", "arranque del lector"),
+        ("        if (texCache.size() > 1024) {", """        if (ss_tex::streaming()) {
+            stream().sweep(texCache,frameNumber);
+        } else if (texCache.size() > 1024) {""", "caducidad por bytes"),
         ("""                e.image = std::make_shared< TexImage >();
                 decode(*e.image, src, key);""",
-         """                static ss_tex::SharedPack<TexImage> ssTextures(hashBytes);
-                if (!ssTextures.get(e.image, key, h)) decode(*e.image, src, key);""", "consulta de texturas"),
+         """                if (ss_tex::streaming()) {
+                    if (!stream().request(e.image,key,h,src,total,pal,palBytes)) {
+                        decode(*e.image,src,key,pal);
+                        e.image->ssBytes.store(e.image->rgba.size()*4);
+                    }
+                } else {
+                    static ss_tex::SharedPack<TexImage> ssTextures(hashBytes);
+                    if (!ssTextures.get(e.image, key, h)) decode(*e.image,src,key,pal);
+                }""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
         ("""            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
@@ -683,7 +724,7 @@ GX_TEX_EDITS = {
         ("            appendIndices(kind, firstOrdinal - b->firstOrdinal, count);",
          """            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -692,7 +733,7 @@ GX_TEX_EDITS = {
             px += (size_t)w * h;
             w = w > 1 ? w / 2 : 1;
             h = h > 1 ? h / 2 : 1;
-        }""", "        ss_tex::upload(*img);", "niveles de textura GPU"),
+        }""", "        ss_tex::finish(*img);\n        ss_tex::upload(*img);", "niveles de textura GPU"),
     ),
 }
 
@@ -737,7 +778,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

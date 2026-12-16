@@ -40,7 +40,8 @@ GXDIR="$WS/$RT/tuna_gx"
 [ -f "$WS/$GEN/RuntimeConfig.h" ] || { echo "falta $GEN/RuntimeConfig.h: corre scripts/compilar.sh"; exit 1; }
 grep -q "$GEN/RuntimeConfig.h" "$WS/$RT/game/runtime_config_values.cpp" \
   || { echo "$RT aún incluye el RuntimeConfig.h de MKW: corre scripts/preparar_runtime.sh"; exit 1; }
-grep -q 'ss_tex::upload' "$GXDIR/src/gl_renderer.cpp" && grep -q 'ssTextures.get' "$GXDIR/src/gx_recorder.cpp" \
+grep -q 'ss_tex::finish' "$GXDIR/src/gl_renderer.cpp" && grep -q 'stream().request' "$GXDIR/src/gx_recorder.cpp" &&
+  grep -q 'ss_tex::upload' "$GXDIR/src/gl_renderer.cpp" && grep -q 'ssTextures.get' "$GXDIR/src/gx_recorder.cpp" \
   || { echo "Falta el lector de texturas H700. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 echo "== tuna_gx: $GXDIR"
 
