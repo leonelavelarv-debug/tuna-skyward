@@ -93,6 +93,27 @@ texturas de datos de la Mali. En la consola, camina desde la chimenea
 hacia la mesa y vuelve junto a la pared. Comprueba que se vea el piso
 entre las piedras y que la niebla a distancia se conserve.
 
+### Geometría en H700
+
+Con `TUNA_SS_MALLAS=1` (predeterminado) Tuna compacta listas de triángulos
+que se repiten con los mismos datos y sin cambios de registros. Compara el
+vértice completo, incluidas normales, color, matrices y UV. Mantiene el
+orden de los triángulos y no mezcla listas distintas. El cuadro conserva
+sus índices aunque se invalide la entrada de caché.
+
+La compactación se intenta a partir del tercer acierto de la lista y procesa
+como máximo 65 535 vértices candidatos por cuadro. Se conserva la lista
+original si el bloque compacto con índices no ahorra al menos un 10 % de
+los bytes de vértices. La depuración de dibujos y la verificación de listas
+usan el camino original. Para desactivar el cambio usa `TUNA_SS_MALLAS=0`
+en `env.txt` y reinicia.
+
+Cada línea `[ss-mesh]` de `launcher.log` suma datos de 120 cuadros grabados.
+`vertices_ahorrados` cuenta repeticiones eliminadas y `ahorro_KiB` mide
+la reducción del búfer de vértices. Los cuadros descartados antes del
+render también se contabilizan. Para medir FPS compara `renderizados`
+con el mismo modo EFB, la misma cámara y la caché de shaders caliente.
+
 ### Rendimiento del EFB en H700
 
 Al cambiar entre RGB8 y RGBA6, el shader lee el color anterior y escribe

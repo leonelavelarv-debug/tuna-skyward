@@ -603,17 +603,87 @@ GX_SHADER_EDITS = {
 # Buscar solo donde antes se creaba una imagen. Las copias EFB salen antes.
 GX_TEX_EDITS = {
     "gx_record.h": (
+        ("    WordBuffer verts;","    WordBuffer verts;\n    std::vector<std::shared_ptr<const std::vector<uint16_t>>> ssIndices;", "índices por cuadro"),
+        ("        verts.clear();","        verts.clear();\n        ssIndices.clear();", "soltar índices"),
         ("struct TexImage {", "struct TexImage {\n    uint8_t ssCodec = 0; // 0 = RGBA8 original", "codec GPU"),
     ),
     "gx_recorder.cpp": (
-        ('#include "tex_decode.h"', '#include "tex_decode.h"\n#include "ss_textures.h"', "lector de texturas"),
+        ("struct DlEntry {", "struct DlEntry {\n    ss_mesh::Mesh mesh;", "malla de la lista"),
+        ("        e.words.clear();","        e.words.clear();\n        e.mesh = {};", "invalidar malla"),
+        ("    void replayDraws(const DlEntry& e) {", """    const bool ssMeshes = ss_mesh::enabled();
+    u64 ssSaved = 0, ssLists = 0, ssWords = 0, ssTotal = 0, ssCommands = 0;
+    size_t ssBudget = 65535;
+
+    void replayDraws(DlEntry& e) {
+        auto& m = e.mesh;
+        if (ssMeshes && !m.indices && m.hits < 3) {
+            const size_t n = e.words.size() / vtxWords(e.draws.front().flags);
+            if (n < 48 || n > 65535) m.hits = 3;
+            else if (m.hits < 2) ++m.hits;
+            else if (n <= ssBudget) {
+                ++m.hits;
+                ssBudget -= n;
+                if (ss_mesh::compact(m, e.words, e.draws)) {
+                    // Solo se entra por drawsOnly y sin DLCHECK. Las listas
+                    // que cambian registros conservan el reproductor original.
+                    std::vector<DlDraw>().swap(e.draws);
+                }
+            }
+        }""", "compactar listas reutilizadas"),
+        ("        u32* cmd = appendCmds(5 * e.draws.size());",
+         """        if (m.indices) {
+            u32* cmd = appendCmds(6);
+            cmd[0] = CMD_DRAW;
+            cmd[1] = ss_mesh::triangles;
+            cmd[2] = m.flags;
+            cmd[3] = (u32)base;
+            cmd[4] = m.count;
+            cmd[5] = (u32)frame->ssIndices.size();
+            frame->ssIndices.push_back(m.indices);
+            frame->draws += m.draws;
+            dlStats.copiedWords += e.words.size();
+            ssWords += u64(m.original - m.count) * vtxWords(m.flags);
+            ssSaved += m.original - m.count;
+            ssCommands += m.draws - 1;
+            ++ssLists;
+            return;
+        }
+        u32* cmd = appendCmds(5 * e.draws.size());""", "emitir malla"),
+        ("        frame->number = frameNumber++;",
+         """        frame->number = frameNumber++;
+        ssBudget = 65535;
+        ssTotal += frame->verts.size();
+        if (frame->number % 120 == 0) {
+            port_log("[ss-mesh] activo=%u n=120 listas=%llu comandos_ahorrados=%llu vertices_ahorrados=%llu VBO_KiB=%llu ahorro_KiB=%llu",
+                     unsigned(ssMeshes), (unsigned long long)ssLists, (unsigned long long)ssCommands,
+                     (unsigned long long)ssSaved, (unsigned long long)(ssTotal/256), (unsigned long long)(ssWords/256));
+            ssLists = ssSaved = ssWords = ssTotal = ssCommands = 0;
+        }""", "medir geometría"),
+        ("                    entries++;", "                    entries++;\n                    if (e.mesh.indices) bytes += 2 * e.mesh.indices->capacity();", "medir memoria de índices"),
+        ('#include "tex_decode.h"', '#include "tex_decode.h"\n#include "ss_textures.h"\n#include "ss_mesh.h"', "lector de texturas"),
         ("""                e.image = std::make_shared< TexImage >();
                 decode(*e.image, src, key);""",
          """                static ss_tex::SharedPack<TexImage> ssTextures(hashBytes);
                 if (!ssTextures.get(e.image, key, h)) decode(*e.image, src, key);""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_efb.h"', "subida de texturas"),
+        ("""            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
+            c += 4;""",
+         """            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
+            c += 4;
+            const ss_mesh::Indices* ssIdx = nullptr;
+            if (prim == ss_mesh::triangles) {
+                if (c == end || *c >= f.ssIndices.size()) { c = end; break; }
+                ssIdx = f.ssIndices[*c++].get();
+                prim = 0x90;
+            }""", "leer índices inmutables"),
+        ("                appendIndices(kind, ordinal - b->firstOrdinal, count);",
+         """                if (ssIdx) ss_mesh::append(indices, ordinal - b->firstOrdinal, *ssIdx);
+                else appendIndices(kind, ordinal - b->firstOrdinal, count);""", "malla del mismo estado"),
+        ("            appendIndices(kind, firstOrdinal - b->firstOrdinal, count);",
+         """            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
+            else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -667,7 +737,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
