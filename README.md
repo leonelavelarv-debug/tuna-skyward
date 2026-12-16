@@ -57,6 +57,24 @@ Actualiza también el lanzador y `tunaskyward/configurar.sh`. Al iniciar se
 ajusta `[paths].dvd_root` a la ubicación actual del disco. Los demás ajustes
 y las partidas se conservan.
 
+### Español y renderizado en H700
+
+Al iniciar, el port pide español al juego de Wii. Usa los mensajes que ya incluye la copia europea SOUP01. Para volver al inglés añade `TUNA_SS_IDIOMA=en` a `tunaskyward/env.txt` y reinicia. Para español usa `TUNA_SS_IDIOMA=es` o quita la línea. El selector no escribe en la NAND ni cambia la región. Comprueba el título, los menús de archivo y un diálogo. La línea `[ss-lang] idioma=es SC=4` en `launcher.log` confirma la consulta del idioma.
+
+Tras `bash scripts/preparar_runtime.sh`, la primera ejecución de `bash scripts/compilar_aarch64.sh` actualiza la traducción y el manifiesto de funciones si falta la nueva sustitución. Usa el traductor .NET y los archivos locales del disco ya preparado. No exige compilar para PC ni volver a generar texturas. Si la preparación no encuentra un símbolo de idioma confirmado, comprueba `config/SOUP01/symbols.txt` y conserva el binario anterior.
+
+En `env.txt`, `TUNA_SS_RENDER=7` activa las tres optimizaciones por defecto. Usa `0` para comparar con las tres apagadas y el mismo idioma. También se pueden sumar los siguientes valores.
+
+| Valor | Cambio |
+|---|---|
+| 1 | Usa destinos R8 o RG8 para copias de canales repetidos y reconstruye el color al muestrear. Conserva la precisión de la fuente Z24 y la ruta RGBA8 en las capturas. |
+| 2 | Limita la copia previa al OR de RGB8 al recorte efectivo y evita volver al EFB entre copias compatibles consecutivas. |
+| 4 | Sube índices de 16 bits cuando todos son menores que 65535. En otro caso el cuadro completo conserva índices de 32 bits. |
+
+Cada 120 ejecuciones, `[ss-render]` muestra el tiempo medio en milisegundos del hilo de render para color, Z, XFB, reinterpretaciones y OR. El resto incluye dibujos, estado y trabajo auxiliar. El controlador puede aplazar trabajo de GPU hasta otra llamada. Las cifras ayudan a localizar esperas y no separan los tiempos puros de CPU y GPU. Los recuentos de copias se ordenan por color, profundidad y XFB. El ahorro en KiB es la diferencia teórica de datos de destino e índices acumulada en la ventana. No mide RAM disponible ni tráfico físico.
+
+Compara el mismo recorrido con los modos 7 y 0, reiniciando entre pruebas. Revisa suelo, niebla, sombras, profundidad de campo, menús y transiciones. Compara los valores `renderizados` y `[ss-efb] render_ms` junto con `[ss-render]`. La caché de texturas y las mallas se controlan de forma independiente.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

@@ -18,7 +18,7 @@ TUNA_DEBUG=0 PETARI_GLVIS= EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/tes
   -I"$GX/include" -I"$GX/src" "$ROOT/tests/gles_efb.cpp" -Wl,--gc-sections \
   -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/efb"
 for mode in 0 1 2 3; do
-    TUNA_SS_EFB="$mode" EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+    TUNA_SS_RENDER="$((mode==0 ? 0 : 7))" TUNA_SS_EFB="$mode" EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
 
 # Comparar los triángulos y el estado de los vértices con el camino original.

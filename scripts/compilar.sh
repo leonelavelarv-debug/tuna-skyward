@@ -3,6 +3,7 @@
 # primera prueba de arranque. No es la versión de la consola.
 #
 #   bash scripts/compilar.sh                 # traduce (estricto) y compila
+#   bash scripts/compilar.sh --solo-manifiesto  # actualiza la traducción para ARM64 sin compilar para x86
 #   bash scripts/compilar.sh --sin-traducir  # usa la traducción que ya hay
 #
 # Antes: scripts/preparar_runtime.sh. Sale: <tuna-kart>/build-skyward-x86_64/WiiCompiled.
@@ -40,6 +41,13 @@ echo "== manifiesto de compilación"
 (cd "$WS" && dotnet "$DLL" emit-build-shards --project "$PROJECT" \
    --base-metadata "$GEN/base_translation_output.json" --base-functions-dir "$GEN/functions" \
    --native-source-dir "$RT/src" --out "$GEN/build_shards" | tail -3)
+if [ "${1:-}" != "--sin-traducir" ]; then
+  grep 'PPC_NATIVE_OVERRIDE_VOID(.*TunaSS_Idioma_' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp" > "$GEN/build_shards/tuna-idioma.txt"
+fi
+if [ "${1:-}" = "--solo-manifiesto" ]; then
+  echo "== manifiesto e idioma listos para ARM64"
+  exit 0
+fi
 echo "== cmake ($JOBS a la vez) -> $BUILD"
 mkdir -p "$BUILD"
 cmake -S "$WS/$RT" -B "$BUILD" -G Ninja \

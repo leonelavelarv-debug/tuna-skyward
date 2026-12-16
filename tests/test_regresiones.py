@@ -23,6 +23,31 @@ class Regresiones(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
+    def test_idioma_simbolos(self):
+        sym = self.tmp / "symbols.txt"
+        sym.write_text("SCGetLanguage = .text:0x80300000; // type:function size:0x6C puerto:dudosa\n")
+        self.assertIsNone(ss_runtime.language_target(sym))
+        sym.write_text(sym.read_text()+"getCurrentLanguage__Fv = .text:0x80055000; // type:function size:0x38\n")
+        self.assertEqual(ss_runtime.language_target(sym), "getCurrentLanguage__Fv")
+        sym.write_text(sym.read_text()+"SCGetLanguage = .text:0x803D1230; // type:function size:0x6C\n")
+        self.assertEqual(ss_runtime.language_target(sym), "SCGetLanguage")
+
+    @unittest.skipUnless(CXX, "requiere C++")
+    def test_idioma_codigo(self):
+        source = self.tmp / "lang.cpp"
+        source.write_text("#include <cstdlib>\n#include <cstdio>\n" + ss_runtime.LANG_CPP +
+                          "int main() {return TunaSSLanguage();}\n")
+        exe = self.tmp / "lang"
+        subprocess.run([CXX, "-std=c++20", "-Werror", source, "-o", exe],check=True)
+        for opt,code in [(None,4),("es",4),("en",1),("EN",1),("otro",4)]:
+            env = dict(os.environ)
+            env.pop("TUNA_SS_IDIOMA",None)
+            if opt is not None:
+                env["TUNA_SS_IDIOMA"]=opt
+            proc=subprocess.run([exe],env=env,capture_output=True,text=True)
+            self.assertEqual(proc.returncode,code)
+            self.assertIn("SC="+str(code),proc.stderr)
+
     def preparar_port(self):
         ports = self.tmp / "ports & #1"
         shutil.copytree(ROOT / "packaging/portmaster", ports)

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include "port/port.h"
+#include "ss_render.h"
 
 namespace ss_efb {
 inline unsigned mode() {
@@ -39,7 +40,8 @@ struct Pool {
         GLuint tex = 0, fbo = 0;
         int w = 0, h = 0;
         uint64_t frame = 0;
-        uint64_t size() const { return uint64_t(w) * h * 4; }
+        GLenum format=GL_RGBA8;
+        uint64_t size() const { return uint64_t(w) * h * ss_render::bpp(format); }
     };
     static constexpr unsigned limit = 2 * 1024 * 1024;
     Slot slots[8]{};
@@ -58,12 +60,13 @@ struct Pool {
     }
 
     template<class Copy>
-    void resize(Copy& c, int w, int h, uint64_t frame) {
-        Slot old{c.tex, c.fbo, c.w, c.h, frame};
+    void resize(Copy& c, int w, int h, uint64_t frame, GLenum format) {
+        Slot old{c.tex, c.fbo, c.w, c.h, frame,c.format};
         c = {};
         if (mode() & 2) {
             for (auto& s : slots) {
-                if (!s.tex || s.w != w || s.h != h) continue;
+                if (!s.tex || s.w != w || s.h != h || s.format != format) continue;
+                c.format = s.format;
                 c.tex = s.tex;
                 c.fbo = s.fbo;
                 c.w = w;

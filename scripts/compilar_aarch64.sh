@@ -36,6 +36,16 @@ GXDIR="$WS/$RT/tuna_gx"
   && grep -q 'TunaSSPrepareScratch' "$GXDIR/src/gl_renderer.cpp" \
   && grep -q 'dst8 | src8' "$GXDIR/src/gl_shadergen.cpp" \
   || { echo "Falta la copia de Tuna GX con Z24 y OR RGB8. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+grep -q 'ss_render::profile.finish' "$GXDIR/src/gl_renderer.cpp" \
+  || { echo "Falta el renderizador H700. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+lang=$(grep 'PPC_NATIVE_OVERRIDE_VOID(.*TunaSS_Idioma_' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp") \
+  || { echo "Falta el selector de idioma. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+stamp="$WS/$GEN/build_shards/tuna-idioma.txt"
+if ! grep -Fxq "$lang" "$stamp" 2>/dev/null || [ ! -s "$WS/$GEN/build_shards/shards.cmake" ]; then
+  echo "== actualizando la traducción y el manifiesto para el selector de idioma"
+  JUEGO="$JUEGO" WS="$WS" bash "$SKYROOT/scripts/compilar.sh" --solo-manifiesto
+  grep -Fxq "$lang" "$stamp" || { echo "No se confirmó la actualización del idioma"; exit 1; }
+fi
 [ -f "$WS/$GEN/build_shards/shards.cmake" ] || { echo "falta el manifiesto de compilación: corre scripts/compilar.sh en la PC"; exit 1; }
 [ -f "$WS/$GEN/RuntimeConfig.h" ] || { echo "falta $GEN/RuntimeConfig.h: corre scripts/compilar.sh"; exit 1; }
 grep -q "$GEN/RuntimeConfig.h" "$WS/$RT/game/runtime_config_values.cpp" \

@@ -760,6 +760,7 @@ class Skyward(unittest.TestCase):
                          "RareMkwThing = .text:0x80370000; // type:function size:0x10 puerto:dudosa\n"
                          "tryLaunchMovie__4MplsFv = .text:0x80006D60; // type:function size:0x60\n"
                          "forceLaunchMovie__4MplsFv = .text:0x80006DC0; // type:function size:0x48\n"
+                         "SCGetLanguage = .text:0x803D6500; // type:function size:0x6C\n"
                          "SCGetMplsMoviePlay = .text:0x803D6E90; // type:function size:0x3C\n"
                          "OSExecl = .text:0x803A7870; // type:function size:0x158 puerto:dudosa\n"
                          "WPADProbe = .text:0x803DB230; // type:function size:0x8C\n"
@@ -831,6 +832,7 @@ class Skyward(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(ws, "runtime-skyward-soup01.nuevo")))
             ss = read_text(os.path.join(out, "src/hle/os/tuna_ss_skyward-soup01.cpp"))
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(80006D60, TunaSS_MplsTryLaunchMovie_80006d60", ss)
+            self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803D6500, TunaSS_Idioma_803d6500", ss)
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803D6E90, TunaSS_SCGetMplsMoviePlay_803d6e90", ss)
             self.assertNotIn("803A7870", ss)                                  # OSExecl dudoso: no se toca
             self.assertIn("PPC_NATIVE_OVERRIDE_VOID(803DB230, TunaSS_WPADProbe_803db230", ss)

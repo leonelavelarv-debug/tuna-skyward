@@ -309,7 +309,7 @@ GX_ALPHA_EDITS = (
     if (!c.tex) {
         glGenTextures(1, &c.tex);""",
      """        if (key != kXfbCopyKey) {
-            ssPool.resize(c, w, h, cur->number);
+            ssPool.resize(c, w, h, cur->number, format);
         } else {
             glDeleteTextures(1, &c.tex);
             glDeleteFramebuffers(1, &c.fbo);
@@ -328,7 +328,9 @@ GX_ALPHA_EDITS = (
 }""",
      """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
     }
-    ss_efb::stats.finish(port_host_time_ns() - ssStart, ssPool.bytes);
+    const auto ssElapsed = port_host_time_ns() - ssStart;
+    ss_efb::stats.finish(ssElapsed, ssPool.bytes);
+    ss_render::profile.finish(ssElapsed, this->cur->indices.size(), this->cur->ssSmall);
 }""", "medición del render"),
     ("static const char* kCopyFs = R\"(#version 320 es\n",
      "static GLint sTunaSSAlphaOneLoc = -1;  // tuna-skyward: EFB sin alfa\n"
@@ -340,7 +342,7 @@ GX_ALPHA_EDITS = (
     # El sampler de baja precisión y fract(z * 65536) perdían los bits bajos.
     ("layout(binding = 1) uniform sampler2D s_depth;",
      "layout(binding = 1) uniform highp sampler2D s_depth;\n"
-     "uniform int u_depth_copy;", "precisión de profundidad"),
+     "uniform int u_depth_copy;\nuniform int u_ss_pair;", "precisión de profundidad"),
     ("    vec4 c = texture(s_color, v_uv);\n",
      """    vec4 c;
     if (u_depth_copy != 0) {
@@ -355,7 +357,7 @@ GX_ALPHA_EDITS = (
         float z = texture(s_depth, v_uv).r;
         o = vec4(z, fract(z * 256.0), fract(z * 65536.0), z);
     }
-""", "    else o = c;\n", "quitar la aproximación Z"),
+""", "    else o = c;\n    if (u_ss_pair != 0) o.g = o.a;\n", "quitar la aproximación Z"),
     ("""        if (zcopy) {
             mode = 11;
         } else {
@@ -365,10 +367,12 @@ GX_ALPHA_EDITS = (
             switch (fmt) {""", "selección de canal Z"),
     ("    copyModeLoc = glGetUniformLocation(copyProgram, \"u_mode\");\n",
      "    copyModeLoc = glGetUniformLocation(copyProgram, \"u_mode\");\n"
+     "    ssPairLoc = glGetUniformLocation(copyProgram, \"u_ss_pair\");\n"
      "    copyDepthLoc = glGetUniformLocation(copyProgram, \"u_depth_copy\");\n"
      "    sTunaSSAlphaOneLoc = glGetUniformLocation(copyProgram, \"u_alpha_one\");\n", "ubicación del uniform"),
     ("        glUniform1i(copyModeLoc, mode);\n",
      "        glUniform1i(copyModeLoc, mode);\n"
+     "        glUniform1i(ssPairLoc, dst.format==GL_RG8);\n"
      "        glUniform1i(copyDepthLoc, zcopy ? 1 : 0);\n"
      "        glUniform1i(sTunaSSAlphaOneLoc, (!zcopy && (it.copyPixFmt & 7) != 1) ? 1 : 0);  // tuna-skyward\n",
      "formato del EFB al copiar"),
@@ -520,7 +524,9 @@ GX_ALPHA_EDITS = (
      "            const int pf = (int)(it.copyPixFmt & 7);  // tuna-skyward: formato del EFB de este paso\n"
      "            if (pf <= 1) {\n"
      "                if (sTunaSSEfbPf >= 0 && sTunaSSEfbPf <= 1 && pf != sTunaSSEfbPf) {\n"
+     "                    const auto ssFmtStart = port_host_time_ns();\n"
      "                    TunaSSReinterpretEfb(efb, copyVao, pf == 1);\n"
+     "                    ss_render::profile.add(ss_render::Repack,ssFmtStart);\n"
      "                    glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);\n"
      "                    lastProgram = ~0u;\n"
      "                    lastVao = ~0u;\n"
@@ -547,6 +553,7 @@ GX_ALPHA_EDITS = (
                      copyDumpSeq, it.copyCmode, ssUid.logicOr8, ssUid.zTex, ssUid.fogSel);
         }
         if (ssUid.logicOr8) {
+            const auto ssLogicStart=port_host_time_ns();
             // La unidad 12 queda fuera de GX (0..7) y de los datos del VS (8..11).
             // Reusar el temporal de reinterpretación evita otra textura de pantalla.
             TunaSSPrepareScratch(t);
@@ -554,7 +561,14 @@ GX_ALPHA_EDITS = (
             glActiveTexture(GL_TEXTURE12);
             glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);
             glBindSampler(12, 0);
-            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, t.width, t.height);
+            ss_render::Rect area{0,0,t.width,t.height};
+            if ((ss_render::flags() & 2) && !eye && !dumpingCopies) {
+                area=ss_render::clipped(it.sc,t.width,t.height,float(t.width)/kEfbW,float(t.height)/kEfbH);
+                ss_render::profile.saved+=uint64_t(t.width*t.height-area.w*area.h)*4;
+            }
+            if (area.w && area.h)
+                glCopyTexSubImage2D(GL_TEXTURE_2D,0,area.x,area.y,area.x,area.y,area.w,area.h);
+            ss_render::profile.add(ss_render::Logic,ssLogicStart);
             gs.forget();
         }
 """, "destino RGB8 antes del OR"),
@@ -708,6 +722,53 @@ GX_TEX_EDITS = {
                 }""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
+        ("struct CopyTex {", "struct CopyTex {\n    GLenum format = GL_RGBA8;", "tipo de destino EFB"),
+        ("    CopyTex& copyTex(u64 key, int w, int h);",
+         "    GLint ssPairLoc=-1;\n    CopyTex& copyTex(u64 key, int w, int h, GLenum format=GL_RGBA8);", "firma de copias"),
+        ("CopyTex& Renderer::Impl::copyTex(u64 key, int w, int h) {",
+         "CopyTex& Renderer::Impl::copyTex(u64 key, int w, int h, GLenum format) {", "destino por formato"),
+        ("if (c.tex && (c.w != w || c.h != h))", "if (c.tex && (c.w != w || c.h != h || c.format != format))", "reutilización compatible"),
+        ("        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);",
+         "        c.format=format;\n        ss_render::storage(format,w,h);", "almacenamiento de canales"),
+        ("        CopyTex& dst = copyTex(copyKey(copySlot, (cp[3] & 0xFFFFFF) << 5), dw, dh);", "", "posponer hasta conocer los canales"),
+        ("        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);",
+         """        const bool compact=(ss_render::flags() & 1) && !dumpingCopies && !vr;
+        const GLenum format=compact ? ss_render::format(mode) : GLenum(GL_RGBA8);
+        CopyTex& dst=copyTex(copyKey(copySlot,(cp[3]&0xFFFFFF)<<5),dw,dh,format);
+        ss_render::profile.saved+=uint64_t(dw)*dh*(4-ss_render::bpp(dst.format));
+        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);""", "destino R8 o RG8"),
+        ("        glBindTexture(GL_TEXTURE_2D, src.color);",
+         "        glBindTexture(GL_TEXTURE_2D, compact && zcopy ? src.depth : src.color);", "solo origen Z"),
+        ("        glBindTexture(GL_TEXTURE_2D, src.depth);",
+         "        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);", "solo origen color"),
+        ("""            doCopy(it, *cur, r, eye != nullptr);
+            glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);""",
+         """            const auto ssCopyStart=port_host_time_ns();
+            doCopy(it, *cur, r, eye != nullptr);
+            // La copia siguiente establece sus FBO de lectura y escritura.
+            const Item* next=&it+1;
+            if ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies &&
+                next!=items.data()+items.size() && next->type==IT_COPY && next->copyPixFmt==it.copyPixFmt) {
+                ++ss_render::profile.joins;
+            } else {
+                glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);
+            }
+            ss_render::profile.add((it.copy[9] & (1u<<14)) ? ss_render::Display :
+                ((it.copyPixFmt & 7)==3 ? ss_render::Depth : ss_render::Color),ssCopyStart);""", "agrupar copias EFB"),
+        ("    std::vector<u32> indices;", "    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
+        ("    put(2, GL_ELEMENT_ARRAY_BUFFER, p.indices.data(), p.indices.size() * 4);",
+         """    static thread_local std::vector<uint16_t> ssShort;
+    p.ssSmall=(ss_render::flags()&4) && ss_render::pack(p.indices,ssShort);
+    if (p.ssSmall) put(2,GL_ELEMENT_ARRAY_BUFFER,ssShort.data(),ssShort.size()*2);
+    else put(2,GL_ELEMENT_ARRAY_BUFFER,p.indices.data(),p.indices.size()*4);""", "subida de índices"),
+        ("            glUseProgram(prog);\n            lastProgram = prog;",
+         "            ++ss_render::profile.programs;\n            glUseProgram(prog);\n            lastProgram = prog;", "medición de programas"),
+        ("        glDrawElements(it.prim, (GLsizei)it.idxCount, GL_UNSIGNED_INT, (const void*)((uintptr_t)it.idxOffset * 4));",
+         """        ++ss_render::profile.draws;
+        const bool small=this->cur->ssSmall;
+        glDrawElements(it.prim,(GLsizei)it.idxCount,small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+                       (const void*)(uintptr_t(it.idxOffset)*(small ? 2 : 4)));""", "dibujo de índices"),
+
         ("""            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
             c += 4;""",
          """            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
@@ -778,7 +839,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
@@ -1232,6 +1293,32 @@ namespace {{
 {funcs}
 """
 
+# Los valores son los de SC, no los de la tabla de idiomas de GameCube.
+# SOUP01 usa los archivos de idioma del disco extraído por el jugador.
+LANG_CPP = r"""
+#include <cstring>
+namespace {
+[[maybe_unused]] unsigned TunaSSLanguage() {
+    static const unsigned lang=[] {
+        const char* option=std::getenv("TUNA_SS_IDIOMA");
+        const bool en=option && (!std::strcmp(option,"en") || !std::strcmp(option,"EN"));
+        if (option && *option && !en && std::strcmp(option,"es") && std::strcmp(option,"ES"))
+            std::fprintf(stderr,"[ss-lang] idioma desconocido, usando es\n");
+        std::fprintf(stderr,"[ss-lang] idioma=%s SC=%u\n",en ? "en":"es",en ? 1u:4u);
+        return en ? 1u:4u;
+    }();
+    return lang;
+}
+}
+"""
+LANG_TARGETS = ("SCGetLanguage", "getCurrentLanguage__Fv", "getCurrentLanguage2__Fv", "getCurrentLanguage1__Fv")
+
+
+def language_target(symbols):
+    known = ss_addresses(symbols, set(LANG_TARGETS))
+    return next((name for name in LANG_TARGETS if name in known), None)
+
+
 SS_FUNCS = {
     # nombre en symbols.txt: (función nativa, cuerpo)
     "SCGetMplsMoviePlay": ("TunaSS_SCGetMplsMoviePlay",
@@ -1392,10 +1479,14 @@ def write_ss_hle(dst_rt, symbols, juego, pid, taken):
     """tuna_ss_<pid>.cpp: sustituciones propias del juego. Devuelve [(nombre, dir o motivo)]."""
     found = {}
     for addr, name, _size, typ in hle_remap.read_symbols(symbols):   # sin los "puerto:" dudosos
-        if typ == "function" and name in SS_FUNCS:
+        if typ == "function" and (name in SS_FUNCS or name in LANG_TARGETS):
             found.setdefault(name, []).append(addr)
     funcs, regs, rep = [], [], []
-    for name, (native, body) in SS_FUNCS.items():
+    overrides = dict(SS_FUNCS)
+    lang = next((name for name in LANG_TARGETS if len(found.get(name, [])) == 1), None)
+    if lang:
+        overrides[lang] = ("TunaSS_Idioma", "ctx->gpr[3] = TunaSSLanguage();")
+    for name, (native, body) in overrides.items():
         addrs = found.get(name, [])
         if len(addrs) != 1:
             rep.append((name, "sin dirección confirmada" if not addrs else "aparece %d veces" % len(addrs)))
@@ -1408,7 +1499,7 @@ def write_ss_hle(dst_rt, symbols, juego, pid, taken):
         rep.append((name, "%08X" % addrs[0]))
     with open(os.path.join(dst_rt, "src", "hle", "os", "tuna_ss_%s.cpp" % pid), "w", encoding="utf-8") as fh:
         head = SS_CPP.split("{funcs}")[0].replace("{{", "{").replace("}}", "}").replace("{juego}", juego)
-        fh.write(head + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
+        fh.write(head + LANG_CPP + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
     return rep
 
 
@@ -1512,13 +1603,22 @@ def main(argv=None):
         if failed:
             raise SystemExit("Runtime anterior intacto. Parches pendientes:\n" + "\n".join(failed))
     pad = ss_input.patch_pad(dst_rt)
-    inherited = turn_off(root, set(ss_addresses(a.symbols, set(ss_input.REPLACES)).values()))
+    lang = language_target(a.symbols)
+    replace = set(ss_input.REPLACES)
+    if lang:
+        replace.add(lang)
+    inherited = turn_off(root, set(ss_addresses(a.symbols, replace).values()))
     taken = taken_addresses(root)
     rel_syms, nmods = write_tuna_rel(dst_rt, slots, a.symbols, a.juego, pid)
     clash = {n: taken[v] for n, v in rel_syms.items() if v in taken}
     if clash:
         raise SystemExit("tuna_rel choca con sustituciones que ya existen: %s" % clash)
     ss_hle = write_ss_hle(dst_rt, a.symbols, a.juego, pid, taken)
+    if not any(n == lang and re.fullmatch("[0-9A-F]{8}", v) for n,v in ss_hle):
+        note = "Falta un símbolo de idioma confirmado en " + str(a.symbols)
+        if a.estricto:
+            raise SystemExit(note + ". Runtime anterior intacto.")
+        print("AVISO: " + note)
     if not any(n in ("tryLaunchMovie__4MplsFv", "SCGetMplsMoviePlay") and v[:1].isdigit() for n, v in ss_hle):
         if a.estricto:
             raise SystemExit("Falta la sustitución de arranque de MotionPlus. Runtime anterior intacto.")

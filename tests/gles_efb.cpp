@@ -129,6 +129,8 @@ static void benchmark() {
     r.destroyTarget(t);
 }
 
+#include "render_cases.inc"
+
 int main() {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     assert(eglInitialize(d, nullptr, nullptr));
@@ -146,6 +148,7 @@ int main() {
     pixels(37,29);
     assert(ss_efb::stats.swaps == ((ss_efb::mode() & 1) ? 12u : 0u));
     copies();
+    renderCases();
     assert(glGetError() == GL_NO_ERROR);
     puts("OK EFB color, alfa, Z, stencil y reserva");
     if (std::getenv("SS_BENCH")) benchmark();
