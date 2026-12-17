@@ -513,6 +513,9 @@ inline unsigned rowMode() {
 // Una causa por intento fallido. Un grupo válido puede terminar ante una
 // dependencia, por lo que lecturas/cruces también se cuentan por separado.
 struct RowPlanStats {
+    unsigned separate=0, intersects=0, unknown=0;
+    int firstX=0;
+    float left=0,right=0;
     unsigned starts=0, noDraw=0, mixed=0, rescued=0, bits=0;
     unsigned format=0, marker=0, draw=0, vr=0, logic=0, read=0, overlap=0;
     unsigned tile=0, action=0, kept=0, duplicate=0, shortRun=0;
@@ -522,6 +525,8 @@ struct RowPlanStats {
                  "otra_copia=%u accion=%u protegida=%u repetida=%u corta=%u",
                  starts,noDraw,mixed,rescued,bits,format,marker,draw,vr,logic,read,
                  overlap,tile,action,kept,duplicate,shortRun);
+        port_log("[ss-fila-geo] separados=%u solapados=%u sin_prueba=%u primer_x=%d min_x=%.3f max_x=%.3f",
+                 separate,intersects,unknown,firstX,left,right);
     }
 };
 struct RowStats {
@@ -561,7 +566,68 @@ struct Row {
         int w=int(lroundf(d.vp[2])),h=int(lroundf(d.vp[3]));
         return w>0 && h>0 && (left+w<=x || left>=x+32 || top+h<=456 || top>=488);
     }
-    bool independent(const Item& d) const {
+    // Si el viewport y el scissor cubren la fila completa, aún podemos
+    // demostrar separación en X. Con W=1 todo triángulo queda dentro del
+    // intervalo de sus vértices, incluso después del recorte. Una sola
+    // proyección del lote sirve para todas las columnas pendientes.
+    struct Span {
+        float left=0,right=0;
+        bool project(const Prepared& p,const Item& d) {
+            if (!p.frame || d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36 ||
+                d.idxCount%3 || d.idxOffset>p.indices.size() ||
+                d.idxCount>p.indices.size()-d.idxOffset || d.firstWord>=d.endWord ||
+                d.endWord>p.frame->verts.size() || d.uid>=p.uids.size() ||
+                p.uids[d.uid].cutaway || d.useVr) return false;
+            // El origen puede incluir un desplazamiento fraccional de GX.
+            // Redondearlo igual que el viewport del renderer a escala 1.
+            if (!(fabsf(d.vp[0])<=640 && fabsf(d.vp[1])<=528 &&
+                  d.vp[2]>0 && d.vp[2]<=640 && d.vp[3]>0 && d.vp[3]<=528)) return false;
+            const int vx=int(lroundf(d.vp[0])),vw=int(lroundf(d.vp[2]));
+            if (vw<1) return false;
+            const unsigned stride=vtxWords(d.flags);
+            const auto* verts=p.frame->verts.data()+d.firstWord;
+            const auto* idx=p.indices.data()+d.idxOffset;
+            for (unsigned i=0;i<d.idxCount;++i) {
+                const size_t ordinal=size_t(d.firstOrdinal)+idx[i];
+                if (idx[i]>=(d.endWord-d.firstWord)/stride || ordinal>=p.vtxRec.size()) return false;
+                const u32 recId=p.vtxRec[ordinal];
+                if (recId>=p.recs.size()/kRecWords) return false;
+                const auto* rec=p.recs.data()+size_t(recId)*kRecWords;
+                if (rec[kRecFlags]&7u) return false;
+                const auto* proj=block(p.states,rec[kRecProj],sizeof(ProjState)/4);
+                if (!proj || proj[12]!=0 || proj[13]!=0 || proj[14]!=0 || proj[15]!=1 ||
+                    proj[1]!=0 || proj[2]!=0) return false;
+                const auto* v=verts+size_t(idx[i])*stride;
+                const u32 pos=(d.flags&VF_POSMTX) ? v[3] : (rec[kRecMtxIdxA]&63u);
+                if (pos>61) return false;
+                const auto* m=block(p.rows,size_t(rec[kRecPosSlots+pos/3])+pos%3,12);
+                if (!m) return false;
+                const float a=bitsToFloat(v[0]),b=bitsToFloat(v[1]),c=bitsToFloat(v[2]);
+                // Rechazar datos no finitos y cancelaciones grandes antes
+                // de comparar el redondeo de la CPU con el del shader.
+                if (!(fabsf(a)<=1.e6f && fabsf(b)<=1.e6f && fabsf(c)<=1.e6f)) return false;
+                for (int k=0;k<12;++k) if (!(fabsf(m[k])<=1.e6f)) return false;
+                const float x=m[0]*a,y=m[1]*b,z=m[2]*c;
+                const float scale=fabsf(x)+fabsf(y)+fabsf(z)+fabsf(m[3]);
+                if (!(scale*fabsf(proj[0])+fabsf(proj[3])<=32.f)) return false;
+                const float cx=proj[0]*(x+y+z+m[3])+proj[3];
+                if (!(fabsf(cx)<=2.f)) return false;
+                const float px=vx+(1.f+cx)*vw*.5f;
+                if (!i || px<left) left=px;
+                if (!i || px>right) right=px;
+            }
+            return true;
+        }
+        bool disjoint(int x) const {
+            // EFB sin MSAA. Mantener 0.4 px de margen hasta el primer
+            // centro de píxel, igual que en la prueba de cobertura.
+            return right<=x+.1f || left>=x+31.9f;
+        }
+    };
+    bool independent(const Prepared& p,const Item& d) const {
+        Span span;
+        bool projected=false;
+        auto& stat=rowStats.plan;
         for (unsigned j=0;j<count;++j) {
             const auto* c=pending[j]->copy;
             for (unsigned u=0;u<8;++u) {
@@ -572,11 +638,30 @@ struct Row {
                     return false;
                 }
             }
-            if (!outside(d,int(c[1]&1023))) {
+        }
+        for (unsigned j=0;j<count;++j) {
+            const int x=int(pending[j]->copy[1]&1023);
+            if (outside(d,x)) continue;
+            if (!projected) {
+                if (!span.project(p,d)) {
+                    ++stat.unknown;
+                    ++rowStats.overlaps;
+                    return false;
+                }
+                projected=true;
+            }
+            if (!span.disjoint(x)) {
+                if (!stat.intersects) {
+                    stat.firstX=x;
+                    stat.left=span.left;
+                    stat.right=span.right;
+                }
+                ++stat.intersects;
                 ++rowStats.overlaps;
                 return false;
             }
         }
+        if (projected) ++stat.separate;
         return true;
     }
     void plan(const Prepared& p,size_t start,unsigned ordinal,const ss_copies::Plan& actions) {
@@ -604,7 +689,7 @@ struct Row {
                 if (it.useVr) { stop=&stat.vr; break; }
                 if (p.uids[it.uid].logicOr8) { stop=&stat.logic; break; }
                 const unsigned reads=rowStats.reads;
-                if (!independent(it)) {
+                if (!independent(p,it)) {
                     stop=rowStats.reads!=reads ? &stat.read : &stat.overlap;
                     break;
                 }

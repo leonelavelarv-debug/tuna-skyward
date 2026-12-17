@@ -311,6 +311,118 @@ void main(){c=texture(tex,vec2(.5));})";
             unsigned char px[4]{};
             glReadPixels(1,1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
             assert(px[0]==193 && glGetError()==GL_NO_ERROR);
+            // Todas las regiones comparten viewport y recorte. Usar geometría
+            // distinta por columna y verificar el contenido completo en GLES.
+            const char* stripeFs=R"(#version 320 es
+precision highp float;
+out vec4 c;
+void main(){c=vec4(floor(gl_FragCoord.x/32.0)*17.0,mod(floor(gl_FragCoord.x),32.0),99.0,255.0)/255.0;})";
+            GLuint stripe=linkProgram(compileShader(GL_VERTEX_SHADER,vs),compileShader(GL_FRAGMENT_SHADER,stripeFs));
+            assert(stripe);
+            const auto originalVerts=frame->verts;
+            frame->verts.resize(12*12);
+            for (unsigned j=0;j<13;++j) {
+                const unsigned slot=j==12 ? 2 : j;
+                Item& d=p.items[j*2];
+                d.texMask=0;
+                d.program=stripe;
+                d.vp[0]=0; d.vp[2]=384;
+                d.sc[0]=0; d.sc[2]=384;
+                d.firstWord=slot*12; d.endWord=d.firstWord+12;
+                float quad[12];
+                memcpy(quad,v,sizeof(v));
+                for (unsigned k=0;k<12;k+=3)
+                    quad[k]=(slot+(quad[k]+1)*.5f)/6.f-1.f;
+                memcpy(frame->verts.data()+d.firstWord,quad,sizeof(quad));
+            }
+            assert(plan()==24 && row.count==12);
+            assert(log.separate>=11);
+            // Una invasión de un píxel, un índice no válido o un cambio de
+            // proyección deben conservar la barrera entre las dos copias.
+            auto& d=p.items[2];
+            log={};
+            p.rows[3]=-1.f/192.f;
+            assert(plan()==1);
+            assert(log.intersects==1 && log.firstX==0 && fabsf(log.left-31.f)<.01f);
+            p.rows[3]=0;
+            p.states[15]=0;
+            assert(plan()==1);
+            p.states[15]=1;
+            p.vtxRec[1]=99;
+            assert(plan()==1);
+            p.vtxRec[1]=0;
+            p.indices[5]=4;
+            assert(plan()==1);
+            p.indices[5]=3;
+            assert(log.unknown==3);
+            d.vp[0]=-.125f;
+            assert(plan()==24);
+            d.vp[0]=0;
+            // El último índice puede utilizar otro registro o seleccionar
+            // otra matriz. No basta con proyectar el primer vértice.
+            const auto oldRows=p.rows;
+            const auto oldRecs=p.recs;
+            p.rows.insert(p.rows.end(),oldRows.begin(),oldRows.end());
+            p.rows[12+3]=-1.f/192.f;
+            p.recs.insert(p.recs.end(),oldRecs.begin(),oldRecs.end());
+            p.recs[kRecWords+kRecPosSlots]=3;
+            p.vtxRec[3]=1;
+            assert(plan()==1);
+            p.vtxRec[3]=0;
+            p.recs=oldRecs;
+            p.recs[kRecPosSlots+1]=3;
+            const auto quadVerts=frame->verts;
+            d.flags=VF_POSMTX;
+            d.firstWord=12*12;
+            d.endWord=d.firstWord+16;
+            for (unsigned j=0;j<4;++j) {
+                auto start=quadVerts.begin()+12+3*j;
+                frame->verts.insert(frame->verts.end(),start,start+3);
+                frame->verts.push_back(j==3?3u:0u);
+            }
+            assert(plan()==1);
+            frame->verts.back()=0;
+            assert(plan()==24);
+            frame->verts=quadVerts;
+            p.recs=oldRecs;
+            p.rows=oldRows;
+            d.flags=0; d.firstWord=12; d.endWord=24;
+            d.texMask=1;
+            assert(plan()==1); // La lectura de la primera copia siempre bloquea.
+            d.texMask=0;
+            assert(plan()==24);
+            glBindBuffer(GL_ARRAY_BUFFER,im.vbo);
+            glBufferData(GL_ARRAY_BUFFER,frame->verts.size()*4,frame->verts.data(),GL_STATIC_DRAW);
+            for (unsigned pass=0;pass<2;++pass) {
+                rs={};
+                rs.alternate=pass!=0;
+                im.ssMenu={};
+                ++p.number;
+                im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+                assert(rs.groups==unsigned(rs.active()));
+                assert(rs.clears==(rs.active()?12u:0u));
+                assert(rs.plan.separate==(rs.active()?11u:0u));
+                for (unsigned j=0;j<12;++j) {
+                    auto& dest=im.copies.at(copyKey(0,(100+j)<<5));
+                    glBindFramebuffer(GL_FRAMEBUFFER,dest.fbo);
+                    unsigned char pixels[32*32*4];
+                    glReadPixels(0,0,32,32,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+                    for (unsigned k=0;k<1024;++k) {
+                        assert(pixels[k*4]==17*j && pixels[k*4+1]==k%32 && pixels[k*4+2]==99);
+                    }
+                    glBindFramebuffer(GL_FRAMEBUFFER,src.fbo);
+                    uint32_t color=~0u,z=0;
+                    glReadPixels(j*32+2,52,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&color);
+                    glReadPixels(j*32+2,52,1,1,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,&z);
+                    assert(!color && std::abs(int(z>>8)-0x600000)<=1);
+                }
+                assert(glGetError()==GL_NO_ERROR);
+            }
+            glDeleteProgram(stripe);
+            frame->verts=originalVerts;
+            glBindBuffer(GL_ARRAY_BUFFER,im.vbo);
+            glBufferData(GL_ARRAY_BUFFER,sizeof(v),v,GL_STATIC_DRAW);
+            puts("OK fila con viewport compartido, 12288 píxeles por pasada y solapamiento real");
             p.items=saved;
             im.ssMenu={};
             rs={};
