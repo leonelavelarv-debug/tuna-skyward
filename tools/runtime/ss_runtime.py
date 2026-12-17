@@ -329,6 +329,10 @@ GX_ALPHA_EDITS = (
      """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
     }
     const auto ssElapsed = port_host_time_ns() - ssStart;
+    if (ssRecords) {
+        ++ss_record::window.frames;
+        ss_record::window.renderNs+=ssElapsed;
+    }
     if (ss_postfx::test.mode) {
         auto& totals=ss_postfx::test.counts;
         ++totals.frames;
@@ -624,6 +628,16 @@ GX_SHADER_EDITS = {
         ("    uint32_t efbHasAlpha;\n", "    uint32_t efbHasAlpha;\n    uint32_t logicOr8;\n", "clave OR RGB8"),
     ),
     "gl_shadergen.cpp": (
+        ('#include "gl_shadergen.h"', '#include "gl_shadergen.h"\n#include "ss_record.h"', "registro de lote"),
+        (r'    o.w("  uint rb = vtxRec[u_firstOrdinal + uint(gl_VertexID)] * %uu;\n", (unsigned)kRecWords);',
+         r"""    if (gVsDataTextures && ss_record::mode()) {
+        o.w("  uint ssRecord;\n");
+        o.w("  if ((u_firstOrdinal & 0x80000000u) != 0u) ssRecord = u_firstOrdinal & 0x7fffffffu;\n");
+        o.w("  else ssRecord = vtxRec[u_firstOrdinal + uint(gl_VertexID)];\n");
+        o.w("  uint rb = ssRecord * %uu;\n", (unsigned)kRecWords);
+    } else {
+        o.w("  uint rb = vtxRec[u_firstOrdinal + uint(gl_VertexID)] * %uu;\n", (unsigned)kRecWords);
+    }""", "índice de registro por uniforme"),
         ("    u.efbHasAlpha = pixFmt == 1;", """    // BP 41: lógica activa, sin blend ni resta, GX_LO_OR y escritura de RGB.
     u.logicOr8 = pixFmt == 0 && (bp[0x41] & 0xF80Bu) == 0x700Au;
     u.efbHasAlpha = pixFmt == 1;""", "modo OR RGB8"),
@@ -879,6 +893,8 @@ GX_TEX_EDITS = {
     static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
     const bool ssFlat=!eye && !dumpingCopies && !noCopies && stopAfter<0 && hudMode==HudMode::Inline;
     const auto ssFirstDraw=ss_render::profile.draws;
+    const bool ssRecords=gVsDataTextures && ss_record::mode();
+    const bool ssUniform=ssRecords && ssFlat && !gTunaDebugView && ss_record::window.active();
     const unsigned ssMode=ssFlat ? ss_copies::flags() : 0;
     const unsigned ssBatches=ssFlat ? ss_copies::batches() : 0;
     const auto ssMenuStart=port_host_time_ns();
@@ -1014,13 +1030,23 @@ GX_TEX_EDITS = {
                 ssIdx = f.ssIndices[*c++].get();
                 prim = 0x90;
             }""", "leer índices inmutables"),
+        ("    u32 idxOffset, idxCount;", "    u32 idxOffset, idxCount;\n    u32 ssRecord;", "registro compartido del lote"),
+        ("                    it.firstOrdinal = ordinal;", "                    it.firstOrdinal = ordinal;\n                    it.ssRecord = lastDrawRec;", "lote separado del mismo estado"),
+        ("                it.firstOrdinal = firstOrdinal;", "                it.firstOrdinal = firstOrdinal;\n                it.ssRecord = rec;", "primer registro del lote"),
+        ("        glUniform1ui(ordinalLoc, it.firstOrdinal);",
+         """        u32 ssArgument=it.firstOrdinal;
+        if (ssRecords && ordinalLoc>=0)
+            ssArgument=ss_record::window.uniform(it.firstOrdinal,it.ssRecord,it.idxCount,ssUniform);
+        glUniform1ui(ordinalLoc, ssArgument);""", "registro directo del lote"),
         ("                appendIndices(kind, ordinal - b->firstOrdinal, count);",
-         """                if (ssIdx) ss_mesh::append(indices, ordinal - b->firstOrdinal, *ssIdx);
+         """                if (b->ssRecord!=lastDrawRec) b->ssRecord=ss_record::mixed;
+                if (ssIdx) ss_mesh::append(indices, ordinal - b->firstOrdinal, *ssIdx);
                 else appendIndices(kind, ordinal - b->firstOrdinal, count);""", "malla del mismo estado"),
         ("            appendIndices(kind, firstOrdinal - b->firstOrdinal, count);",
-         """            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
+         """            if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
+            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -1052,9 +1078,15 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"'),
+        ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
+        sShaderCache = cache + "/shaders-vstex-registro.bin";
+    gpu::setShaderCachePath(sShaderCache.c_str());'''),
         ('    bool wasBlack = false;', '''    bool wasBlack = false;
     ss_present::Policy ssPolicy(getenv("TUNA_SS_PRESENTA"));
+    const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
+    if (getenv("TUNA_SS_REGISTRO"))
+        port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
     auto& ssFx=ss_postfx::test;
     ssFx.start(getenv("TUNA_SS_POSTFX"));
     if (ssFx.mode==2 && ssPolicy.setting==2) {
@@ -1078,8 +1110,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1094,6 +1126,14 @@ void ssWaitPrepared() {
                          ssFx.mode, unsigned(ssFx.active()), ssFx.step, c.frames, c.draws/n,
                          c.copies, c.saved, c.bind/1e6/n, c.hint/1e6/n, c.total/1e6/n, c.render/1e6/n);
                 ssFx.next();
+            }
+            if (ssRegMode) {
+                auto& w=ss_record::window;
+                const double frames=w.frames ? w.frames : 1;
+                port_log("[ss-registro] modo=%u ruta=%u paso=%u cuadros=%u lotes=%u aptos=%u directos=%u indices=%llu indices_aptos=%llu render_ms=%.3f",
+                         ssRegMode,unsigned(w.active()),w.step,w.frames,w.draws,w.eligible,w.sent,
+                         (unsigned long long)w.indices,(unsigned long long)w.eligibleIndices,w.renderNs/1e6/frames);
+                w.next();
             }
             statWaits = wt;'''),
     ),
@@ -1152,7 +1192,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

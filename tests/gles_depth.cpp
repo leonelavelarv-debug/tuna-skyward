@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "gl_shadergen.h"
+#include "ss_record.h"
 #include "shader.inc"
 
 static GLuint shader(GLenum type, const char* code) {
@@ -108,7 +109,7 @@ void main() {
 
 // El mismo piso y la misma cámara. Movemos solo el borde que queda fuera
 // de la imagen. Con Z/W interpolado por segunda vez se vuelve blanco.
-static void testFloor(bool dataTextures) {
+static void testFloor(bool dataTextures, bool direct=false) {
     gpu::gVsDataTextures = dataTextures;
     gpu::ShaderUid uid{};
     uid.fogSel = 4;  // perspectiva lineal
@@ -139,9 +140,14 @@ static void testFloor(bool dataTextures) {
     s.pix.fogParams[1] = 0.5f;
     s.pix.fogParams[2] = 16777215;
     const float rows[][4] = {{1,0,0,0}, {0,1,0,0}, {0,0,1,0}};
-    uint32_t rec[gpu::kRecWords]{}, ordinals[3]{};
-    rec[gpu::kRecProj] = offsetof(State, proj) / 16;
-    rec[gpu::kRecPixel] = offsetof(State, pix) / 16;
+    // El registro cero no tiene proyección. Exigir registro 1 tanto con
+    // desplazamiento 3 como con el uniforme que evita leer la tabla.
+    uint32_t rec[2*gpu::kRecWords]{}, ordinals[6]{0,0,0,1,1,1};
+    const GLint loc=glGetUniformLocation(prog,"u_firstOrdinal");
+    assert(loc>=0);
+    glUniform1ui(loc,direct ? (ss_record::direct | 1u) : 3u);
+    rec[gpu::kRecWords+gpu::kRecProj] = offsetof(State, proj) / 16;
+    rec[gpu::kRecWords+gpu::kRecPixel] = offsetof(State, pix) / 16;
     gpu::EyeBlock eye{};
     auto bind = [](GLenum target, GLuint index, const auto& data) {
         GLuint buffer;
@@ -201,7 +207,7 @@ static void testFloor(bool dataTextures) {
     }
     assert(worst <= 1);
     printf("OK: niebla del suelo (%s) en 18 muestras, error máximo %d/255\n",
-           dataTextures ? "texelFetch" : "SSBO", worst);
+           direct ? "registro directo" : dataTextures ? "texelFetch" : "SSBO", worst);
 }
 
 int main() {
@@ -269,4 +275,5 @@ int main() {
     testDof(t[0]);
     testFloor(false);
     testFloor(true);
+    if (ss_record::mode()) testFloor(true,true);
 }

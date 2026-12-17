@@ -234,6 +234,24 @@ La línea `[ss-postfx]` y la línea `[ss-presenta]` anterior describen la misma 
 
 Prueba 80 s con cámara fija y 160 s repitiendo el mismo recorrido. Descarta cargas y ventanas sin copias aptas. Compara los FPS nuevos y p95 de PRESENTA, el tiempo de render y la carga media de lotes. Comprueba brillo, desenfoque y sombras. Si empeora la imagen o el rendimiento, vuelve a `TUNA_SS_POSTFX=0` y reinicia.
 
+### Registro de dibujo compartido en la Mali-G31
+
+En la prueba de POSTFX, 16 pares de ventanas con un máximo de 5 % de diferencia entre los promedios de lotes dieron 9.09 y 9.11 FPS nuevos. La media del p95 del intervalo fue de 128.38 y 128.56 ms. La mejora de las copias no se sostuvo en el render completo. Conviene dejar `TUNA_SS_POSTFX=0`.
+
+En la RG35XX H, el shader de vértices usa texturas para consultar el registro de dibujo y después leer las matrices. Cuando todos los vértices de un lote pertenecen al mismo registro, el motor puede enviarlo una sola vez mediante el uniforme que ya usaba para indicar el primer vértice. El bit alto marca el registro directo. Al añadir un dibujo con otro registro se desactiva el atajo para todo el lote. Las texturas de datos siguen disponibles para los lotes mixtos. La ruta SSBO conserva su código anterior.
+
+| TUNA_SS_REGISTRO | Comportamiento |
+|---|---|
+| 0 o ausente | Shader original y caché habitual. |
+| 1 | Registro directo en los lotes aptos. |
+| 2 | Compara las dos rutas en ventanas de unos 10 s con orden 0, 1, 1, 0. |
+
+Usa `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_POST=0`, `TUNA_SS_FILA=1`, `TUNA_SS_FETCH=1`, `TUNA_SS_PRESENTA=1`, `TUNA_SS_POSTFX=0` y `TUNA_SS_REGISTRO=2`. El modo 2 se desactiva si POSTFX, PRESENTA, FETCH, POST o FILA también valen 2. Comprueba `[ss-registro-inicio] modo=2 vstex=1`.
+
+Los modos 1 y 2 comparten una caché aparte, `shaders-vstex-registro.bin`. Recorre la zona una vez, cierra con Select + Start y vuelve a abrir para medir. En la segunda sesión conserva la cámara fija unos 80 s y repite giros y movimiento durante 160 s en la misma zona. Revisa suelo, sombras, personajes y menús. Si aparecen defectos, vuelve a `TUNA_SS_REGISTRO=0` y reinicia. La caché original se conserva.
+
+En cada ventana, compara `[ss-registro]` con la línea `[ss-presenta]` de la misma ventana. Los contadores de lotes e índices son totales. Divide entre `cuadros` para comparar cargas. `aptos` cuenta lotes de un solo registro y `directos` los enviados por uniforme. `indices_aptos` mide el alcance potencial en índices de dibujo. Un vértice puede repetirse, por lo que esta cifra no mide lecturas físicas de la GPU. Las dos rutas del modo 2 usan el mismo shader con una condición adicional. Si hay mejora, conviene contrastarla con el modo 0 antes de activarla por defecto.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

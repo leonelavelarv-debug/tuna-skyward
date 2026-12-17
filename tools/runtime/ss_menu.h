@@ -211,6 +211,7 @@ inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,b
     // entre cuadros. Se comparan las referencias resueltas de cada lote.
     Item state=d;
     state.uid=state.idxOffset=state.firstOrdinal=state.firstWord=0;
+    state.ssRecord=0; // El contenido se compara con los registros resueltos.
     state.endWord=u32(words);
     for (unsigned u=0;u<8;++u) {
         if (!(d.texMask&(1u<<u))) continue;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Con Mesa en WSL/Linux: probar el shader real sobre píxeles de profundidad conocidos.
 set -euo pipefail
-export TUNA_SS_FILA=0 TUNA_SS_FETCH=0
+export TUNA_SS_FILA=0 TUNA_SS_FETCH=0 TUNA_SS_POSTFX=0 TUNA_SS_PRESENTA=0 TUNA_SS_POST=0 TUNA_SS_REGISTRO=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
 GX="${1:-$WS/runtime-skyward-soup01/tuna_gx}"
@@ -13,6 +13,8 @@ grep -q 'dst8 | src8' "$GX/src/gl_shadergen.cpp" || { echo "Falta OR RGB8. Ejecu
 sed -n '/static const char\* kCopyVs =/,/^)";/p; /static const char\* kCopyFs =/,/^)";/p' "$renderer" > "$tmp/shader.inc"
 "${CXX:-c++}" -std=c++20 -I"$tmp" -I"$GX/src" "$ROOT/tests/gles_depth.cpp" "$GX/src/gl_shadergen.cpp" -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/test"
 TUNA_DEBUG=0 PETARI_GLVIS= EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/test"
+
+TUNA_SS_REGISTRO=2 TUNA_DEBUG=0 PETARI_GLVIS= EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/test"
 
 # Enlazar únicamente las rutinas de EFB del renderer generado.
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
@@ -70,7 +72,7 @@ fi
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
   -I"$GX/include" -I"$GX/src" "$ROOT/tests/gx_mallas.cpp" "$GX/src/tex_decode.cpp" \
   "$GX/src/gl_shadergen.cpp" -Wl,--gc-sections -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/mallas"
-env -u PETARI_DLCHECK -u PETARI_NODLCACHE -u PETARI_GLITEMS TUNA_SS_MALLAS=1 TUNA_DEBUG=0 "$tmp/mallas"
+env -u PETARI_DLCHECK -u PETARI_NODLCACHE -u PETARI_GLITEMS TUNA_SS_MALLAS=1 TUNA_SS_REGISTRO=2 TUNA_DEBUG=0 "$tmp/mallas"
 
 # El lector no usa GL. Al preparar, comprobar las dos rutas de subida.
 "${CXX:-c++}" -std=c++20 -O1 -pthread -I"$GX/src" -I"$ROOT/tunacook" \
