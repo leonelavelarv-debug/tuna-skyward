@@ -125,15 +125,25 @@ void main(){c=texture(tex,vec2(.5));})";
     run(0,193);
     run(10,193);
     assert(im.ssMenu.duplicates==((mode&2)?22u:0u));
+    auto& rejected=im.ssMenu.rejected;
+    if (mode&2) {
+        auto count=[&](const char* why) {
+            for (unsigned i=0;i<rejected.used;++i)
+                if (!strcmp(why,rejected.entries[i].reason)) return rejected.entries[i].count;
+            return 0u;
+        };
+        assert(count("duplicada")==22 && count("recorte")==1 && count("mezcla")==3);
+        assert(im.ssMenu.unknown==4 && rejected.used==3);
+    } else assert(!rejected.used);
     auto item=p.items[2];
     ss_menu::Key k;
     item.tex[0]=0x80000001u;
-    assert(!ss_menu::batch(k,p,item,32,true));
+    assert(strcmp(ss_menu::batchFailure(k,p,item,32,true),"lectura_efb")==0);
     item=p.items[2];
     item.depthTest=1; item.depthFunc=GL_LESS;
-    assert(!ss_menu::batch(k,p,item,32,true));
+    assert(strcmp(ss_menu::batchFailure(k,p,item,32,true),"profundidad")==0);
     item=p.items[2]; p.recs[kRecFlags]=4;
-    assert(!ss_menu::batch(k,p,item,32,true));
+    assert(strcmp(ss_menu::batchFailure(k,p,item,32,true),"cursor")==0);
     p.recs[kRecFlags]=0;
     im.ssMenu.begin(p,false,640,528,3);
     assert(!im.ssMenu.active);
@@ -141,6 +151,14 @@ void main(){c=texture(tex,vec2(.5));})";
     assert(!im.ssMenu.active);
     printf("OK menú modo=%u aciertos=%u invalidaciones evitadas=%u\n",
            mode,im.ssMenu.hits,im.ssMenu.avoided);
+    im.ssMenu.frames=119;
+    im.ssMenu.finish();
+    assert(!rejected.used && !rejected.overflow && !im.ssMenu.unknown);
+    rejected.add("duplicada",0,100,0);
+    rejected.add("duplicada",224,107,0);
+    assert(rejected.used==1 && rejected.entries[0].columns==0x81 &&
+           rejected.entries[0].count==2 && rejected.entries[0].dst==100);
+    rejected={};
     glDeleteBuffers(1,&im.ibo);
     glDeleteBuffers(1,&im.vbo);
     glDeleteProgram(prog);

@@ -48,15 +48,20 @@ static_assert(sizeof(Store)<176*1024);
 // Prueba conservadora de cobertura. El primer quad debe sobrescribir todos
 // los centros de píxel, sin depender del fondo, del Z anterior ni del alfa.
 // Solo se aceptan las dos triangulaciones habituales de un rectángulo GX.
-inline bool covers(const Item& d,const ShaderUid& uid,const u32* indices,
+// nullptr indica que se comprobó la independencia. Al fallar se conserva
+// la primera causa, sin evaluar accesos que requieren comprobaciones previas.
+inline const char* coverageFailure(const Item& d,const ShaderUid& uid,const u32* indices,
                    const u32* verts,unsigned stride,const float* matrix,const float* proj,int x) {
-    if (d.idxCount!=6 || d.cull || (d.colorMask&7)!=7 || (uid.alphaFunc&63)!=63 ||
-        (d.blend && !(d.srcRGB==GL_ONE && d.dstRGB==GL_ZERO && d.eq==GL_FUNC_ADD)) ||
-        d.sc[0]>x || d.sc[1]>456 || d.sc[2]<x+32 || d.sc[3]<488 ||
-        proj[12]!=0 || proj[13]!=0 || proj[14]!=0 || proj[15]!=1) return false;
+    if (d.idxCount!=6) return "primer_quad";
+    if (d.cull) return "cull";
+    if ((d.colorMask&7)!=7) return "mascara_color";
+    if ((uid.alphaFunc&63)!=63) return "alfa";
+    if (d.blend && !(d.srcRGB==GL_ONE && d.dstRGB==GL_ZERO && d.eq==GL_FUNC_ADD)) return "mezcla";
+    if (d.sc[0]>x || d.sc[1]>456 || d.sc[2]<x+32 || d.sc[3]<488) return "recorte";
+    if (proj[12]!=0 || proj[13]!=0 || proj[14]!=0 || proj[15]!=1) return "proyeccion";
     int vx=int(lroundf(d.vp[0])),vy=int(lroundf(d.vp[1]));
     int vw=int(lroundf(d.vp[2])),vh=int(lroundf(d.vp[3]));
-    if (vw<32 || vh<32 || vw>640 || vh>528) return false;
+    if (vw<32 || vh<32 || vw>640 || vh>528) return "viewport";
     unsigned tri[2]{};
     u32 corners[4]={~0u,~0u,~0u,~0u};
     for (unsigned i=0;i<6;++i) {
@@ -69,46 +74,48 @@ inline bool covers(const Item& d,const ShaderUid& uid,const u32* indices,
         float m=dot(matrix,a,b,c),n=dot(matrix+4,a,b,c),p=dot(matrix+8,a,b,c);
         float cx=dot(proj,m,n,p),cy=dot(proj+4,m,n,p),cz=dot(proj+8,m,n,p);
         float z=cz*proj[16]+proj[17];
-        if (!(z>=0 && z<=16777215.f && fabsf(cx)<=1.0001f && fabsf(cy)<=1.0001f)) return false;
+        if (!(z>=0 && z<=16777215.f && fabsf(cx)<=1.0001f && fabsf(cy)<=1.0001f)) return "clip";
         float px=vx+(1+cx)*vw*.5f,py=vy+(1-cy)*vh*.5f;
         // Margen de 0.4 píxeles como mínimo entre el borde y el centro.
-        if (!((px<=x+.1f || px>=x+31.9f) && (py<=456.1f || py>=487.9f))) return false;
+        if (!((px<=x+.1f || px>=x+31.9f) && (py<=456.1f || py>=487.9f))) return "cobertura";
         unsigned corner=(px>x+16 ? 1:0)|(py>472 ? 2:0);
-        if (corners[corner]!=~0u && corners[corner]!=id) return false;
+        if (corners[corner]!=~0u && corners[corner]!=id) return "esquina";
         corners[corner]=id;
         tri[i/3]|=1u<<corner;
     }
     const unsigned shared=tri[0]&tri[1];
-    return (tri[0]|tri[1])==15 && (shared==6 || shared==9);
+    return (tri[0]|tri[1])==15 && (shared==6 || shared==9) ? nullptr : "triangulacion";
 }
 
 inline const float* block(const std::vector<float>& vec,size_t start,size_t words) {
     const size_t off=size_t(start)*4;
     return off<=vec.size() && words<=vec.size()-off ? vec.data()+off : nullptr;
 }
-inline bool batch(Key& key,const Prepared& p,const Item& d,int x,bool first) {
-    if (!d.program || d.uid>=p.uids.size() || d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36 ||
-        (d.copyPixFmt&7)!=0 || (d.depthTest && d.depthFunc!=GL_ALWAYS) ||
-        (d.flags&VF_TEXMTX) || d.idxOffset>p.indices.size() ||
-        d.idxCount>p.indices.size()-d.idxOffset || d.firstWord>=d.endWord ||
-        d.endWord>p.frame->verts.size()) return false;
+inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,bool first) {
+    if (!d.program || d.uid>=p.uids.size()) return "programa";
+    if (d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36) return "primitiva";
+    if ((d.copyPixFmt&7)!=0) return "formato";
+    if (d.depthTest && d.depthFunc!=GL_ALWAYS) return "profundidad";
+    if (d.flags&VF_TEXMTX) return "indice_matriz_tex";
+    if (d.idxOffset>p.indices.size() || d.idxCount>p.indices.size()-d.idxOffset ||
+        d.firstWord>=d.endWord || d.endWord>p.frame->verts.size()) return "rango";
     const auto& uid=p.uids[d.uid];
-    if (uid.logicOr8 || uid.cutaway || uid.numTexGens>8) return false;
+    if (uid.logicOr8 || uid.cutaway || uid.numTexGens>8) return "shader";
     const auto stride=vtxWords(d.flags);
     const auto* idx=p.indices.data()+d.idxOffset;
     const auto* verts=p.frame->verts.data()+d.firstWord;
     const size_t words=d.endWord-d.firstWord;
-    if (words>1024) return false;
+    if (words>1024) return "vertices";
     u32 recId=~0u;
     for (unsigned i=0;i<d.idxCount;++i) {
         size_t ordinal=size_t(d.firstOrdinal)+idx[i];
-        if (idx[i]>=words/stride || ordinal>=p.vtxRec.size()) return false;
+        if (idx[i]>=words/stride || ordinal>=p.vtxRec.size()) return "indice";
         if (!i) recId=p.vtxRec[ordinal];
-        if (recId!=p.vtxRec[ordinal]) return false;
+        if (recId!=p.vtxRec[ordinal]) return "registros";
     }
-    if (recId>=p.recs.size()/kRecWords) return false;
+    if (recId>=p.recs.size()/kRecWords) return "registro";
     const auto* rec=p.recs.data()+size_t(recId)*kRecWords;
-    if (rec[kRecFlags]&4) return false; // cursor
+    if (rec[kRecFlags]&4) return "cursor"; // cursor
     const auto* pr=block(p.states,rec[kRecProj],sizeof(ProjState)/4);
     const auto* light=block(p.states,rec[kRecLights],sizeof(LightState)/4);
     const auto* pix=block(p.states,rec[kRecPixel],sizeof(PixelState)/4);
@@ -116,11 +123,14 @@ inline bool batch(Key& key,const Prepared& p,const Item& d,int x,bool first) {
     if (d.flags&VF_POSMTX) {
         pos=verts[idx[0]*stride+3];
         for (unsigned j=1;j<d.idxCount;++j)
-            if (verts[idx[j]*stride+3]!=pos) return false;
+            if (verts[idx[j]*stride+3]!=pos) return "matrices";
     }
-    if (pos>61) return false;
+    if (pos>61) return "posicion";
     const auto* m=block(p.rows,size_t(rec[kRecPosSlots+pos/3])+pos%3,12);
-    if (!pr || !light || !pix || !m || (first && !covers(d,uid,idx,verts,stride,m,pr,x))) return false;
+    if (!pr || !light || !pix || !m) return "estado";
+    if (first) {
+        if (auto why=coverageFailure(d,uid,idx,verts,stride,m,pr,x)) return why;
+    }
     // Los desplazamientos y números de textura temporales pueden cambiar
     // entre cuadros. Se comparan las referencias resueltas de cada lote.
     Item state=d;
@@ -129,30 +139,63 @@ inline bool batch(Key& key,const Prepared& p,const Item& d,int x,bool first) {
     for (unsigned u=0;u<8;++u) {
         if (!(d.texMask&(1u<<u))) continue;
         u32 t=d.tex[u];
-        if ((t&0x80000000u) || t>=p.frame->textures.size() || !key.texture(p.frame->textures[t])) return false;
+        if (t&0x80000000u) return "lectura_efb";
+        if (t>=p.frame->textures.size()) return "indice_textura";
+        if (!key.texture(p.frame->textures[t])) return "textura";
         state.tex[u]=0;
     }
     if (!key.add(state) || !key.add(uid) || !key.bytes(idx,d.idxCount*4) || !key.bytes(verts,words*4) ||
         !key.bytes(rec+kRecMtxIdxA,3*4) || !key.bytes(m,12*4) || !key.bytes(pr,sizeof(ProjState)) ||
-        !key.bytes(light,sizeof(LightState)) || !key.bytes(pix,sizeof(PixelState))) return false;
+        !key.bytes(light,sizeof(LightState)) || !key.bytes(pix,sizeof(PixelState))) return "capacidad";
     if (d.flags&(VF_NRM|VF_NBT)) {
         const unsigned normal=pos&31;
         const auto* nm=block(p.rows,size_t(rec[kRecNrmSlots+normal/3])+normal%3,12);
-        if (!nm || !key.bytes(nm,48)) return false;
+        if (!nm || !key.bytes(nm,48)) return "normal";
     }
     for (unsigned u=0;u<uid.numTexGens;++u) {
         unsigned midx=(u<4 ? rec[kRecMtxIdxA]>>(6*(u+1)) : rec[kRecMtxIdxB]>>(6*(u-4)))&63;
         const auto* tm=block(p.rows,size_t(rec[kRecPosSlots+midx/3])+midx%3,12);
-        if (!tm || !key.bytes(tm,48)) return false;
+        if (!tm || !key.bytes(tm,48)) return "matriz_tex";
         if (uid.dualTex) {
             const auto* post=block(p.rows,rec[kRecPost+u],12);
-            if (!post || !key.bytes(post,48)) return false;
+            if (!post || !key.bytes(post,48)) return "post";
         }
     }
-    return true;
+    return nullptr;
 }
 
+struct Rejections {
+    struct Entry {
+        const char* reason;
+        unsigned count, columns, dst, batch;
+    };
+    Entry entries[48]{};
+    unsigned used=0, overflow=0;
+    void add(const char* why, unsigned x, unsigned dst, unsigned batch) {
+        // tile() limita x a 0..383. Una columna representa una región de 32 px.
+        for (unsigned i=0;i<used;++i) {
+            auto& e=entries[i];
+            if (e.reason!=why && strcmp(e.reason,why)!=0) continue;
+            ++e.count;
+            e.columns|=1u<<(x/32);
+            return;
+        }
+        if (used>=sizeof(entries)/sizeof(*entries)) { ++overflow; return; }
+        entries[used++]={why,1,1u<<(x/32),dst,batch};
+    }
+    void flush() {
+        for (unsigned i=0;i<used;++i) {
+            const auto& e=entries[i];
+            port_log("[ss-menu-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u",
+                     e.reason,e.count,e.columns,e.dst,e.batch);
+        }
+        if (overflow) port_log("[ss-menu-rechazo] motivo=otros n=%u",overflow);
+        used=overflow=0;
+    }
+};
+
 struct Cache {
+    Rejections rejected;
     std::unique_ptr<Store> store;
     uint64_t epoch=0;
     unsigned frames=0,matched=0,eligible=0,hits=0,duplicates=0,unknown=0,avoided=0;
@@ -201,6 +244,7 @@ struct Cache {
             const auto& other=p.items[copies[i]];
             if (&other!=&it && ((other.copy[3]&ss_copies::mask)==key ||
                     (tile(other) && (other.copy[1]&1023)==x))) {
+                rejected.add("duplicada",x,key,0);
                 ++duplicates;
                 return false;
             }
@@ -208,6 +252,7 @@ struct Cache {
         const auto* first=&it;
         while (first!=p.items.data() && first[-1].type==IT_DRAW && &it-first<4) --first;
         if (first==&it || (first!=p.items.data() && first[-1].type==IT_DRAW)) {
+            rejected.add(first==&it ? "sin_dibujo" : "mas_de_cuatro",x,key,0);
             ++unknown;
             return false;
         }
@@ -216,7 +261,11 @@ struct Cache {
         next.used=next.count=0;
         if (!next.add(key) || !next.add(it.copy[9]) || !next.add(it.copyPixFmt)) return false;
         for (auto* d=first;d!=&it;++d) {
-            if (!batch(next,p,*d,int(x),d==first)) { ++unknown; return false; }
+            if (auto why=batchFailure(next,p,*d,int(x),d==first)) {
+                rejected.add(why,x,key,unsigned(d-first)+1);
+                ++unknown;
+                return false;
+            }
         }
         ++eligible;
         bool hit=resident && slot.epoch && slot.epoch+1==epoch && next.same(slot.key);
@@ -231,6 +280,7 @@ struct Cache {
                  "invalidaciones_evitadas=%u analisis_ms=%.3f enlace_ms=%.3f invalidar_ms=%.3f",
                  mode(),frames,matched,eligible,hits,duplicates,unknown,avoided,cost/(1e6*frames),
                  matched ? bindTime/(1e6*matched) : 0.,matched ? invalidTime/(1e6*matched) : 0.);
+        rejected.flush();
         frames=matched=eligible=hits=duplicates=unknown=avoided=0;
         cost=bindTime=invalidTime=0;
     }
