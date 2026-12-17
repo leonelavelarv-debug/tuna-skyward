@@ -6,6 +6,90 @@ namespace gpu {
 bool isKeptEfbCopy(u32) { return false; }
 }
 
+// Forzar contenido anterior distinto y comparar cada píxel con la ruta base.
+static void postFxCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
+    auto& test=ss_postfx::test;
+    test.start("10");
+    assert(!test.mode);
+    test.start("1");
+    assert(test.active());
+    test.next();
+    assert(test.active());
+    struct Shape { unsigned w,h,pf,fmt,half; };
+    const Shape cases[]={{152,85,1,6,0},{152,85,0,6,0},{152,85,1,3,0},
+                         {42,76,0,6,0},{84,152,0,6,1},{85,152,0,6,0}};
+    for (auto s:cases) {
+        Item it{};
+        it.type=IT_COPY;
+        it.copy[1]=336|(224<<10);
+        it.copy[2]=(s.w-1)|((s.h-1)<<10);
+        it.copy[3]=0x88444;
+        it.copy[9]=(s.fmt<<4)|(s.half<<9)|ss_copies::clear;
+        it.copyCmode=24;
+        it.copyPixFmt=s.pf;
+        assert(ss_postfx::eligible(it,640,528));
+        assert(!ss_postfx::eligible(it,320,264));
+        for (unsigned bit:{1u<<9,1u<<14,1u<<15}) {
+            auto other=it;
+            other.copy[9]^=bit;
+            assert(!ss_postfx::eligible(other,640,528));
+        }
+        auto other=it;
+        other.copyPixFmt=3;
+        assert(!ss_postfx::eligible(other,640,528));
+        other=it;
+        ++other.copy[1];
+        assert(!ss_postfx::eligible(other,640,528));
+        other=it;
+        ++other.copy[2];
+        assert(!ss_postfx::eligible(other,640,528));
+        test.start("2");
+        std::vector<unsigned> ref;
+        im.cur->items={it};
+        for (unsigned phase=0;phase<4;phase++) {
+            assert(test.active()==(phase==1 || phase==2));
+            // La imagen inyectada ya está en el formato de esta copia.
+            sTunaSSEfbPf=s.pf;
+            glBindFramebuffer(GL_FRAMEBUFFER,src.fbo);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(1,1,1,1);
+            glClearColor(.7f,.4f,.2f,.8f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(341,528-224-28,14,16);
+            glClearColor(.1f,.7f,.9f,.1f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+            const bool direct=ss_copies::direct(it,ss_copies::batches(),640,528);
+            auto& c=test.counts;
+            assert(c.frames==1 && c.copies==unsigned(!direct));
+            assert(c.saved==unsigned(test.active() && !direct));
+            assert(c.total>=c.bind+c.hint);
+            unsigned after=~0u;
+            glReadPixels(341,528-224-15,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&after);
+            assert(after==0);
+            auto& dst=im.copies.at(copyKey(0,it.copy[3]<<5));
+            glBindFramebuffer(GL_FRAMEBUFFER,dst.fbo);
+            std::vector<unsigned> pixels(dst.w*dst.h);
+            glReadPixels(0,0,dst.w,dst.h,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+            if (!phase) {
+                ref=pixels;
+                assert(std::any_of(ref.begin(),ref.end(),[&](unsigned x){return x!=ref.front();}));
+            } else assert(ref==pixels);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(1,1,1,1);
+            glClearColor(0,1,0,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            assert(glGetError()==GL_NO_ERROR);
+            test.next();
+            assert(!test.counts.frames && !test.counts.saved);
+        }
+        assert(!test.active() && !test.step);
+    }
+    test.start(nullptr);
+    puts("OK POSTFX, 6 combinaciones, píxeles y borrado del EFB");
+}
+
 // Comparar los píxeles muestreados (incluido el alfa) con el shader original.
 // Misma dirección reciclada en varios formatos y tamaños del registro H700.
 static void batchCases(Renderer::Impl& im, Renderer& r, EfbTarget& src) {
@@ -256,6 +340,7 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
            mode,stats.issued,stats.dead,stats.reused,stats.grouped);
     batchCases(im,r,src);
     menuCases(im,r,src);
+    postFxCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }
 // Se compara la lectura como textura, porque glReadPixels por sí solo

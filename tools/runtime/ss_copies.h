@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include "port/port.h"
+#include "ss_postfx.h"
 
 namespace ss_copies {
 inline unsigned flags() {
@@ -57,6 +58,7 @@ struct Segment {
 };
 struct Trace {
     int64_t bound=0,ready=0,submitted=0;
+    bool postFx=false;
 };
 enum Action : uint8_t { Write, Dead, Reuse };
 

@@ -329,6 +329,12 @@ GX_ALPHA_EDITS = (
      """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
     }
     const auto ssElapsed = port_host_time_ns() - ssStart;
+    if (ss_postfx::test.mode) {
+        auto& totals=ss_postfx::test.counts;
+        ++totals.frames;
+        totals.render+=ssElapsed;
+        totals.draws+=ss_render::profile.draws-ssFirstDraw;
+    }
     ssMenu.finish();
     ss_menu::rowStats.finish();
     ss_copies::stats.finish();
@@ -771,7 +777,13 @@ GX_TEX_EDITS = {
          """    } else if (!ssCached) {
         bool half = (ctrl >> 9) & 1;""", "conservar el borrado en aciertos del menú"),
         ("        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, color);  // the copy covers it",
-         "        ssMenu.invalidate(GL_FRAMEBUFFER,color,ssMeasure,ssNoInvalidate,ssBind,ssTrace ? ssTrace->bound : 0);", "destino completo de menú"),
+         """        ssMenu.invalidate(GL_FRAMEBUFFER,color,ssMeasure,ssNoInvalidate,ssBind,ssTrace ? ssTrace->bound : 0);
+        if (ssTrace && ssTrace->postFx) {
+            auto& totals=ss_postfx::test.counts;
+            totals.hint+=port_host_time_ns()-ssTrace->bound;
+            ++totals.copies;
+            totals.saved+=unsigned(ssNoInvalidate);
+        }""", "destino completo de menú"),
         ("struct CopyTex {", "struct CopyTex {\n    GLenum format = GL_RGBA8;", "tipo de destino EFB"),
         ("    CopyTex& copyTex(u64 key, int w, int h);",
          "    GLint ssPairLoc=-1;\n    CopyTex& copyTex(u64 key, int w, int h, GLenum format=GL_RGBA8);", "firma de copias"),
@@ -866,6 +878,7 @@ GX_TEX_EDITS = {
          """    int stopAfter = gDebugStopAfterDraws;
     static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
     const bool ssFlat=!eye && !dumpingCopies && !noCopies && stopAfter<0 && hudMode==HudMode::Inline;
+    const auto ssFirstDraw=ss_render::profile.draws;
     const unsigned ssMode=ssFlat ? ss_copies::flags() : 0;
     const unsigned ssBatches=ssFlat ? ss_copies::batches() : 0;
     const auto ssMenuStart=port_host_time_ns();
@@ -923,6 +936,12 @@ GX_TEX_EDITS = {
                 // conserva el borrado de color/Z para el final del grupo.
                 if (!ssInRow && (it.copy[9]&ss_copies::clear)) doCopy(it,*cur,r,false,false,false,nullptr,true);
             } else if (action==ss_copies::Write) {
+                if (ss_postfx::test.mode && ssFlat && !gTunaDebugView && !direct &&
+                    !noInvalidate && phase==ss_render::Color &&
+                    ss_postfx::eligible(it,cur->width,cur->height)) {
+                    trace.postFx=true;
+                    noInvalidate=ss_postfx::test.active();
+                }
                 doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr,false,noInvalidate,ssInRow);
                 if (ssInRow) ++ss_menu::rowStats.issued;
                 if (group) ++ss_copies::stats.grouped;
@@ -946,6 +965,11 @@ GX_TEX_EDITS = {
             else glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
             if (!cached && action==ss_copies::Write) {
                 const auto ns=port_host_time_ns()-ssCopyStart;
+                if (trace.postFx) {
+                    auto& totals=ss_postfx::test.counts;
+                    totals.bind+=trace.bound-ssCopyStart;
+                    totals.total+=ns;
+                }
                 ss_render::profile.ns[phase]+=ns;
                 ++ss_render::profile.calls[phase];
                 if (phase==ss_render::Color)
@@ -1028,9 +1052,15 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"'),
         ('    bool wasBlack = false;', '''    bool wasBlack = false;
-    ss_present::Policy ssPolicy(getenv("TUNA_SS_PRESENTA"));'''),
+    ss_present::Policy ssPolicy(getenv("TUNA_SS_PRESENTA"));
+    auto& ssFx=ss_postfx::test;
+    ssFx.start(getenv("TUNA_SS_POSTFX"));
+    if (ssFx.mode==2 && ssPolicy.setting==2) {
+        port_log("[ss-postfx] prueba desactivada por PRESENTA=2");
+        ssFx.start(nullptr);
+    }'''),
         ('        SDL_Event ev;\n        while (SDL_PollEvent(&ev)) {', '''        SDL_Event ev;
         bool ssWindowEvent = false;
         while (SDL_PollEvent(&ev)) {
@@ -1048,14 +1078,22 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting) {
+        if (ssPolicy.setting || ssFx.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
                          w.fresh, w.fresh / dt, w.repeated, w.black, w.waits,
                          w.waitSeconds * 1000, w.samples, w.p95());
                 ssPolicy.next();
+            }
+            if (ssFx.mode) {
+                const auto& c=ssFx.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-postfx] modo=%u ruta=%u paso=%u cuadros=%u lotes=%.1f aptas=%u evitadas=%u enlace_ms=%.3f aviso_ms=%.3f copias_ms=%.3f render_ms=%.3f",
+                         ssFx.mode, unsigned(ssFx.active()), ssFx.step, c.frames, c.draws/n,
+                         c.copies, c.saved, c.bind/1e6/n, c.hint/1e6/n, c.total/1e6/n, c.render/1e6/n);
+                ssFx.next();
             }
             statWaits = wt;'''),
     ),
@@ -1114,7 +1152,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

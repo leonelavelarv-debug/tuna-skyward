@@ -216,6 +216,24 @@ En `[ss-presenta]`, compara `fps` (cuadros nuevos visibles enviados por segundo)
 
 Compara al menos un minuto con cámara fija y dos minutos repitiendo giros en una misma zona. Excluye cargas y ventanas con pantallas negras. Comprueba la respuesta de los controles, los fundidos y Select + Start. Mantén la ruta 1 solo si mejora la entrega de cuadros nuevos sin empeorar los intervalos largos ni los controles. Para revertir, fija `TUNA_SS_PRESENTA=0` y reinicia.
 
+### Comparar la invalidación de destinos de posprocesado
+
+En la prueba de PRESENTA en la RG35XX H, las ventanas 9 a 54 dieron 9.07 y 9.20 cuadros nuevos por segundo. La media de los p95 de intervalo pasó de 139.35 a 132.26 ms. Se registraron 2,182 y 800 presentaciones repetidas en unos 231 s por ruta. Las escenas cambiaron y los FPS variaron poco. Para la siguiente comparación se fija `TUNA_SS_PRESENTA=1` si los controles y fundidos funcionan bien. También se puede fijar en 0.
+
+En `tunaskyward/env.txt` deja `TUNA_SS_FETCH=1`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0` y `TUNA_SS_LOTES=0`. Añade `TUNA_SS_POSTFX=2` y reinicia. POST y POSTFX son opciones distintas.
+
+| TUNA_SS_POSTFX | Comportamiento |
+|---|---|
+| 0 o ausente | Conserva la invalidación habitual. |
+| 1 | Omite el aviso de descarte en las copias compatibles. |
+| 2 | Compara las dos rutas en ventanas de unos 10 s, en el orden 0, 1, 1, 0. Se desactiva si PRESENTA también alterna. |
+
+La ruta 1 omite únicamente la llamada a `glInvalidateFramebuffer` del destino de color cuando el shader lo va a sobrescribir por completo. Conserva la copia, el formato, el filtro y el borrado posterior del EFB. Se limita a las combinaciones observadas con origen (336, 224) en el EFB de 640 × 528, con regiones de 152 × 85, 42 × 76, 84 × 152 o 85 × 152. Se excluyen las transferencias por blit, profundidad, XFB, capturas de copias, HUD separado, ejecuciones parciales y VR.
+
+La línea `[ss-postfx]` y la línea `[ss-presenta]` anterior describen la misma ventana. En POSTFX, `aptas` cuenta copias y `evitadas` cuenta avisos omitidos. En la ruta 1 deben coincidir. `enlace_ms` mide la preparación y el enlace del destino y `aviso_ms` el tramo hasta terminar el aviso o saltarlo. Ambos forman parte de `copias_ms`, el tiempo en copias seleccionadas por cuadro. `render_ms` incluye todo el render. Estas llamadas pueden acumular esperas previas del controlador. Eliminar el aviso también puede aumentar el tráfico de memoria.
+
+Prueba 80 s con cámara fija y 160 s repitiendo el mismo recorrido. Descarta cargas y ventanas sin copias aptas. Compara los FPS nuevos y p95 de PRESENTA, el tiempo de render y la carga media de lotes. Comprueba brillo, desenfoque y sombras. Si empeora la imagen o el rendimiento, vuelve a `TUNA_SS_POSTFX=0` y reinicia.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del
