@@ -19,33 +19,49 @@ static void batchCases(Renderer::Impl& im, Renderer& r, EfbTarget& src) {
     y=x;
     y.copyPixFmt=1;
     assert(!sameBatchState(x,y));
-    auto out=r.createTarget(152,85);
+    auto out=r.createTarget(608,340);
     std::vector<uint32_t> noise(640*528);
     uint32_t seed=42;
     for (auto& value:noise) value=seed=1664525u*seed+1013904223u;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D,src.color);
     glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,528,GL_RGBA,GL_UNSIGNED_BYTE,noise.data());
-    for (int tile:{1,0,1,0}) {
-        const int w=tile?32:152, h=tile?32:85, left=tile?160:336, top=tile?456:224;
+    for (int w:{32,152,600,608,152,32}) {
+        const bool tile=w==32, large=w>=600;
+        const int h=large?340:tile?32:85, left=large?0:tile?160:336, top=large?58:tile?456:224;
         Item it{};
         it.type=IT_COPY;
         it.copy[1]=left|(top<<10);
         it.copy[2]=(w-1)|((h-1)<<10);
         it.copy[3]=0x4d6cd;
-        it.copy[9]=6<<4;
+        it.copy[9]=(large?4:6)<<4;
         it.copyPixFmt=tile?0:1;
-        assert(ss_copies::direct(it,7,640,528));
+        assert(ss_copies::direct(it,7,640,528)==!large);
+        assert(ss_copies::largePost(it,640,528)==large);
+        assert(!ss_copies::largePost(it,320,264));
+        if (large) {
+            auto other=it;
+            other.copy[1]++;
+            assert(!ss_copies::largePost(other,640,528));
+            other=it;
+            other.copy[2]--;
+            assert(!ss_copies::largePost(other,640,528));
+            other=it;
+            other.copy[9]|=ss_copies::clear;
+            assert(ss_copies::largePost(other,640,528));
+        }
         assert(!ss_copies::direct(it,0,640,528));
         assert(!ss_copies::direct(it,7,320,264));
         for (unsigned bit:{1u<<9,1u<<14,1u<<15,1u<<4}) {
             auto other=it;
             other.copy[9]|=bit;
             assert(!ss_copies::direct(other,7,640,528));
+            assert(!ss_copies::largePost(other,640,528));
         }
         auto depth=it;
         depth.copyPixFmt=3;
         assert(!ss_copies::direct(depth,7,640,528));
+        assert(!ss_copies::largePost(depth,640,528));
         auto read=[&](bool blit) {
             glEnable(GL_SCISSOR_TEST);
             glScissor(0,0,1,1);
@@ -54,7 +70,8 @@ static void batchCases(Renderer::Impl& im, Renderer& r, EfbTarget& src) {
             im.doCopy(it,src,r,false,false,blit,&trace);
             assert(trace.bound && trace.bound<=trace.ready && trace.ready<=trace.submitted);
             auto& c=im.copies.at(copyKey(0,it.copy[3]<<5));
-            assert(c.format==((blit && tile)?ss_render::opaque:GL_RGBA8));
+            const bool opaque=(blit && tile) || (large && (blit || ss_copies::postMode()==2));
+            assert(c.format==(opaque?ss_render::opaque:GL_RGBA8));
             glColorMask(1,1,1,1);
             glBindFramebuffer(GL_FRAMEBUFFER,out.fbo);
             glViewport(0,0,w,h);
@@ -77,7 +94,7 @@ static void batchCases(Renderer::Impl& im, Renderer& r, EfbTarget& src) {
         auto ref=read(false), fast=read(true);
         assert(ref==fast);
         for (int j=0;j<h;++j) for (int i=0;i<w;++i)
-            assert(fast[j*w+i]==(noise[(528-top-h+j)*640+left+i]|(tile?0xff000000u:0u)));
+            assert(fast[j*w+i]==(noise[(528-top-h+j)*640+left+i]|((tile || large)?0xff000000u:0u)));
     }
     r.destroyTarget(out);
     Item tile{},post{};
@@ -155,6 +172,40 @@ void main(){c=vec4(1,0,0,1);})";
     glDeleteBuffers(1,&im.vbo);
     glDeleteProgram(program);
     for(int j=stats.frames;j<120;++j) stats.finish();
+    // Ejecutar la ruta real de copias grandes, incluido el borrado y el
+    // cambio A/B. El shader y el blit deben conservar los mismos destinos.
+    Item large{};
+    large.type=IT_COPY;
+    large.copy[1]=58<<10;
+    large.copy[2]=599|(339<<10);
+    large.copy[3]=0x8f4772;
+    large.copy[9]=(4<<4)|ss_copies::clear;
+    large.copyPixFmt=1;
+    large.copyCmode=24;
+    im.cur->items={large};
+    GLuint savedFbo=0;
+    for (unsigned phase=0;phase<3;++phase) {
+        const unsigned route=ss_copies::postMode()==2 ? phase%2 : ss_copies::postMode();
+        assert(stats.postBlit()==bool(route));
+        im.execute(src,nullptr,nullptr,HudMode::Inline,r);
+        assert(stats.large600==1 && stats.large608==0 && stats.largeBlits==route && !stats.post);
+        const auto& c=im.copies.at(copyKey(0,large.copy[3]<<5));
+        if (phase) assert(savedFbo==c.fbo);
+        savedFbo=c.fbo;
+        assert(c.format==(ss_copies::postMode()?ss_render::opaque:GL_RGBA8));
+        GLint bound=-1;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING,&bound);
+        assert(GLuint(bound)==src.fbo);
+        uint32_t cleared=~0u;
+        glReadPixels(1,150,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&cleared);
+        assert(!cleared && glGetError()==GL_NO_ERROR);
+        stats.frames=119;
+        stats.finish();
+        assert(!stats.large600 && !stats.largeBlits && !stats.largeTime);
+        stats.frames=119;
+        stats.finish(); // bloque vacío
+    }
+    printf("OK post 600/608 modo=%u, píxeles, alfa y borrado\n",ss_copies::postMode());
     printf("OK blit y muestreo exacto, lotes=%u\n",mode);
 }
 

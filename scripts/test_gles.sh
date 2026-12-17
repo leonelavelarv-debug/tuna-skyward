@@ -19,7 +19,7 @@ TUNA_DEBUG=0 PETARI_GLVIS= EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/tes
   -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$tmp/efb"
 for copies in 0 1 2 3 4 5 6 7; do
     mode=$((copies%4))
-    TUNA_DEBUG=0 TUNA_SS_TILES=0 TUNA_SS_MENU="$mode" TUNA_SS_LOTES="$copies" TUNA_SS_COPIAS="$copies" TUNA_SS_RENDER="$((mode==0 ? 0 : 7))" TUNA_SS_EFB="$mode" EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+    TUNA_DEBUG=0 TUNA_SS_POST=0 TUNA_SS_TILES=0 TUNA_SS_MENU="$mode" TUNA_SS_LOTES="$copies" TUNA_SS_COPIAS="$copies" TUNA_SS_RENDER="$((mode==0 ? 0 : 7))" TUNA_SS_EFB="$mode" EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
 # Repetir la prueba con la configuración recomendada en la RG35XX H.
 TUNA_DEBUG=0 TUNA_SS_TILES=0 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
@@ -27,7 +27,7 @@ TUNA_DEBUG=0 TUNA_SS_TILES=0 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUN
 
 # Reutilizar solo superficies comprobadas, en el camino de shader y el de blit.
 for lotes in 0 7; do
-    TUNA_DEBUG=0 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+    TUNA_DEBUG=0 TUNA_SS_POST=2 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
       EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
 
@@ -37,7 +37,7 @@ TUNA_DEBUG=0 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=0 TUNA_SS_TILES=1 TUNA_SS_MENU=3 T
 
 # Repetición de la región de x=64, con el camino normal y con blit.
 for lotes in 0 7; do
-    TUNA_DEBUG=0 TUNA_SS_PARES=1 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+    TUNA_DEBUG=0 TUNA_SS_POST=1 TUNA_SS_PARES=1 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
       EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
 

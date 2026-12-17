@@ -144,7 +144,7 @@ Con `TUNA_SS_TILES=1` se activa también `TUNA_SS_MULTIREC=1`. En los patrones a
 
 `[ss-multirec]` cuenta las regiones con dos registros que pasaron el filtro y las transferencias evitadas entre ellas. Estos totales ya están incluidos en `[ss-tiles]`. Para comparar contra la versión de un solo registro, añade `TUNA_SS_MULTIREC=0` en `env.txt` y reinicia sin cambiar `TUNA_SS_TILES=1`.
 
-Con `TUNA_SS_TILES=1` también se habilita `TUNA_SS_PARES=1`. Solo en los patrones adicionales, la caché puede comparar dos escrituras de la región de 32 × 32 en (64, 456). Si los destinos son distintos, cada uno tiene su propia clave. Si el destino es el mismo, la segunda operación solo puede reutilizar el resultado comprobado de la primera. Para el siguiente cuadro solo vale el último contenido verificado. Otra escritura al mismo destino o una tercera copia de esa región impiden aplicar esta excepción. Se conserva la prueba de cobertura, textura, estado y geometría en cada operación. El almacén de claves crece en una entrada y se mantiene por debajo de 176 KiB.
+La prueba `TUNA_SS_PARES=1` requiere `TUNA_SS_TILES=1` y está apagada por defecto. En la sesión del 16 de diciembre no evitó ninguna transferencia en 4675 cuadros con dos escrituras. Solo en los patrones adicionales, la caché puede comparar dos escrituras de la región de 32 × 32 en (64, 456). Si los destinos son distintos, cada uno tiene su propia clave. Si el destino es el mismo, la segunda operación solo puede reutilizar el resultado comprobado de la primera. Para el siguiente cuadro solo vale el último contenido verificado. Otra escritura al mismo destino o una tercera copia de esa región impiden aplicar esta excepción. Se conserva la prueba de cobertura, textura, estado y geometría en cada operación. El almacén de claves crece en una entrada y se mantiene por debajo de 176 KiB.
 
 En `[ss-pares]`, `mismo` y `distintos` cuentan cuadros por tipo de destino. `aptas` y `aciertos` cuentan las transferencias comparables y evitadas. Ya forman parte de `[ss-tiles]` y pueden coincidir con `[ss-multirec]`. No sumes los tres contadores. Para volver a la versión previa añade `TUNA_SS_PARES=0` en `env.txt` y reinicia. Para la comparación deja `TUNA_SS_TILES=1`, `TUNA_SS_LOTES=0` y `TUNA_SS_MENU=3` en ambas pruebas.
 
@@ -153,6 +153,14 @@ Compara el mismo recorrido de dos minutos con 0 y con 1. Guarda cada registro an
 
 
 Para validar, abre el mismo menú durante un minuto, mueve la selección, cambia de pestaña si es posible, ciérralo y vuelve a entrar. Comprueba iconos, transparencias y cursor. Conserva el registro de cada ejecución. Compara FPS renderizados y `[ss-efb]` p50 y p95 en el mismo menú. Un número alto de aciertos no demuestra por sí solo una mejora de FPS.
+
+### Comparación de copias de posprocesado en la RG35XX H
+
+En `tunaskyward/env.txt`, `TUNA_SS_POST=0` conserva el shader original y es el valor predeterminado. Con `1` se usa `glBlitFramebuffer` solo para copias directas de 600 × 340 o 608 × 340 desde (0, 58) en el EFB de 640 × 528 con formato 4 y píxel 1, sin reducción ni intensidad. El muestreo conserva alfa opaco y se mantienen los borrados. Con `2` se empieza con el shader y se cambia de ruta al terminar cada bloque de 120 cuadros que contenga esas copias. Ambas rutas comparten el almacenamiento RGBA8 en la comparación.
+
+Para comparar, usa `TUNA_SS_POST=2` con `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_MULTIREC=1` y `TUNA_SS_PARES=0`. Reinicia y mantén la misma zona y cámara durante dos minutos. Gira después para comprobar suelo, sombras, desenfoque y colores. Sal con Select + Start y guarda `launcher.log`. Si aparecen defectos, vuelve a `TUNA_SS_POST=0` y reinicia.
+
+En `[ss-post]`, `ruta=0` indica shader y `ruta=1` indica blit. `w600` y `w608` cuentan las copias detectadas por ancho. `blits` cuenta las realmente transferidas por la ruta directa. Ignora bloques sin copias y compara cargas y recuentos similares. `cuadro_ms` mide solo el tiempo de CPU dentro de esas copias por cuadro y puede incluir esperas por trabajo anterior. Evalúa también el render completo de `[ss-render]`, el p95 de `[ss-efb]` y los FPS renderizados.
 
 ### Recuadro en la pantalla de título
 

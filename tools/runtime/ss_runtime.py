@@ -754,7 +754,12 @@ GX_TEX_EDITS = {
         ("        CopyTex& dst = copyTex(copyKey(copySlot, (cp[3] & 0xFFFFFF) << 5), dw, dh);", "", "posponer hasta conocer los canales"),
         ("        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);",
          """        const bool compact=(ss_render::flags() & 1) && !dumpingCopies && !vr;
-        const GLenum format=ssDirect && !(it.copyPixFmt&7) ? ss_render::opaque :
+        // En A/B conservar el mismo almacenamiento en ambas fases para
+        // que cambiar de ruta no recicle el FBO. El blit lee alfa como 1.
+        const bool postOpaque=mode==1 && (ssDirect ||
+            (ss_copies::postMode()==2 && !vr && !dumpingCopies &&
+             ss_copies::largePost(it,src.width,src.height)));
+        const GLenum format=(postOpaque || (ssDirect && !(it.copyPixFmt&7))) ? ss_render::opaque :
                             (compact ? ss_render::format(mode) : GLenum(GL_RGBA8));
         if (ssDirect) glActiveTexture(GL_TEXTURE0);
         CopyTex& dst=copyTex(copyKey(copySlot,(cp[3]&0xFFFFFF)<<5),dw,dh,format);
@@ -863,7 +868,9 @@ GX_TEX_EDITS = {
             const Item* next=&it+1;
             const bool adjacent=next!=items.data()+items.size() && next->type==IT_COPY &&
                                 next->copyPixFmt==it.copyPixFmt;
-            const bool direct=!cached && action==ss_copies::Write && ss_copies::direct(it,ssBatches,cur->width,cur->height);
+            const bool large=ssFlat && !gTunaDebugView && ss_copies::largePost(it,cur->width,cur->height);
+            const bool direct=!cached && action==ss_copies::Write &&
+                ((large && ss_copies::stats.postBlit()) || ss_copies::direct(it,ssBatches,cur->width,cur->height));
             ss_copies::Trace trace;
             const bool group=!direct && ssGroupNext==&it && phase==ss_render::Color;
             ssGroupNext=nullptr;
@@ -889,7 +896,7 @@ GX_TEX_EDITS = {
                 ss_render::profile.ns[phase]+=ns;
                 ++ss_render::profile.calls[phase];
                 if (phase==ss_render::Color)
-                    ss_copies::stats.record(ssOrdinal,it,ssCopyStart,ns,ssSegment,trace,direct);
+                    ss_copies::stats.record(ssOrdinal,it,ssCopyStart,ns,ssSegment,trace,direct,large);
             }
             ssSegment={};
             if (direct && (ssBatches&1)) {

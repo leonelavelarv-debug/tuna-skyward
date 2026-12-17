@@ -30,7 +30,7 @@ inline bool multiEnabled() {
 inline bool pairsEnabled() {
     static const bool enabled=[] {
         const char* v=std::getenv("TUNA_SS_PARES");
-        return !v || (v[0]=='1' && !v[1]);
+        return v && (v[0]=='1' && !v[1]);
     }();
     return tilesEnabled() && enabled;
 }
