@@ -140,6 +140,10 @@ Se añaden los cuatro patrones observados de 28, 30, 31 o 32 copias de color con
 
 Cada bloque de 120 cuadros muestra `[ss-tiles]`. El campo `modo` confirma la opción. `patron` cuenta cuadros adicionales, `aptas` las copias comparables y `aciertos` solo las transferencias realmente evitadas. `[ss-tiles-rechazo]` indica el primer filtro fallido de cada intento. El patrón de 20 copias sigue en `[ss-menu]`. La sonda excluye los patrones activos y el costo del análisis conjunto se incluye en `[ss-menu] analisis_ms`.
 
+Con `TUNA_SS_TILES=1` se activa también `TUNA_SS_MULTIREC=1`. En los patrones adicionales se admite un cambio de registro entre dos grupos de triángulos de un lote posterior al primero. La comparación incluye la posición del cambio y los datos de ambos registros, incluidas matrices, luces, proyección y estado de píxel. La clave mantiene su límite de 12 KiB. Si el cambio ocurre dentro de un triángulo, si hay más de dos tramos o si los datos no caben, se conserva la transferencia original. Las regiones duplicadas y las lecturas del EFB siguen excluidas.
+
+`[ss-multirec]` cuenta las regiones con dos registros que pasaron el filtro y las transferencias evitadas entre ellas. Estos totales ya están incluidos en `[ss-tiles]`. Para comparar contra la versión de un solo registro, añade `TUNA_SS_MULTIREC=0` en `env.txt` y reinicia sin cambiar `TUNA_SS_TILES=1`.
+
 Compara el mismo recorrido de dos minutos con 0 y con 1. Guarda cada registro antes de reiniciar. Revisa giros, parpadeo de ojos, suelo, sombras y selección de inventario. Compara FPS renderizados y tiempos p50 y p95 de `[ss-efb]`. Un acierto evita una transferencia, pero el controlador puede trasladar la espera a otra llamada.
 
 

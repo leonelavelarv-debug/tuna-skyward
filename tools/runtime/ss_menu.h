@@ -19,6 +19,14 @@ inline bool tilesEnabled() {
     return enabled;
 }
 
+inline bool multiEnabled() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("TUNA_SS_MULTIREC");
+        return !v || (v[0]=='1' && !v[1]);
+    }();
+    return tilesEnabled() && enabled;
+}
+
 // No conservar los recursos del juego ni confiar en hashes de contenido.
 // Comparamos los datos de entrada y la identidad de las texturas vivas.
 struct Key {
@@ -117,7 +125,50 @@ inline const float* block(const std::vector<float>& vec,size_t start,size_t word
     const size_t off=size_t(start)*4;
     return off<=vec.size() && words<=vec.size()-off ? vec.data()+off : nullptr;
 }
-inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,bool first,GLenum front=0) {
+// La numeración de registros cambia al reconstruir un cuadro. Comparar
+// los datos resueltos de cada tramo y guardar el corte en la clave.
+inline const char* appendRecord(Key& key,const Prepared& p,const Item& d,const ShaderUid& uid,
+        const u32* idx,unsigned count,const u32* verts,unsigned stride,u32 recId,
+        int x,bool first,GLenum front) {
+    if (recId>=p.recs.size()/kRecWords) return "registro";
+    const auto* rec=p.recs.data()+size_t(recId)*kRecWords;
+    if (rec[kRecFlags]&4) return "cursor"; // cursor
+    const auto* pr=block(p.states,rec[kRecProj],sizeof(ProjState)/4);
+    const auto* light=block(p.states,rec[kRecLights],sizeof(LightState)/4);
+    const auto* pix=block(p.states,rec[kRecPixel],sizeof(PixelState)/4);
+    u32 pos=rec[kRecMtxIdxA]&63;
+    if (d.flags&VF_POSMTX) {
+        pos=verts[idx[0]*stride+3];
+        for (unsigned j=1;j<count;++j)
+            if (verts[idx[j]*stride+3]!=pos) return "matrices";
+    }
+    if (pos>61) return "posicion";
+    const auto* m=block(p.rows,size_t(rec[kRecPosSlots+pos/3])+pos%3,12);
+    if (!pr || !light || !pix || !m) return "estado";
+    if (first) {
+        if (auto why=coverageFailure(d,uid,idx,verts,stride,m,pr,x,front)) return why;
+    }
+    if (!key.bytes(rec+kRecMtxIdxA,3*4) || !key.bytes(m,12*4) || !key.bytes(pr,sizeof(ProjState)) ||
+        !key.bytes(light,sizeof(LightState)) || !key.bytes(pix,sizeof(PixelState))) return "capacidad";
+    if (d.flags&(VF_NRM|VF_NBT)) {
+        const unsigned normal=pos&31;
+        const auto* nm=block(p.rows,size_t(rec[kRecNrmSlots+normal/3])+normal%3,12);
+        if (!nm || !key.bytes(nm,48)) return "normal";
+    }
+    for (unsigned u=0;u<uid.numTexGens;++u) {
+        unsigned midx=(u<4 ? rec[kRecMtxIdxA]>>(6*(u+1)) : rec[kRecMtxIdxB]>>(6*(u-4)))&63;
+        const auto* tm=block(p.rows,size_t(rec[kRecPosSlots+midx/3])+midx%3,12);
+        if (!tm || !key.bytes(tm,48)) return "matriz_tex";
+        if (uid.dualTex) {
+            const auto* post=block(p.rows,rec[kRecPost+u],12);
+            if (!post || !key.bytes(post,48)) return "post";
+        }
+    }
+    return nullptr;
+}
+
+inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,bool first,GLenum front=0,
+                                bool* multi=nullptr) {
     if (!d.program || d.uid>=p.uids.size()) return "programa";
     if (d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36) return "primitiva";
     if ((d.copyPixFmt&7)!=0) return "formato";
@@ -132,30 +183,21 @@ inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,b
     const auto* verts=p.frame->verts.data()+d.firstWord;
     const size_t words=d.endWord-d.firstWord;
     if (words>1024) return "vertices";
-    u32 recId=~0u;
+    u32 ids[2]{};
+    unsigned split=0;
     for (unsigned i=0;i<d.idxCount;++i) {
         size_t ordinal=size_t(d.firstOrdinal)+idx[i];
         if (idx[i]>=words/stride || ordinal>=p.vtxRec.size()) return "indice";
-        if (!i) recId=p.vtxRec[ordinal];
-        if (recId!=p.vtxRec[ordinal]) return "registros";
-    }
-    if (recId>=p.recs.size()/kRecWords) return "registro";
-    const auto* rec=p.recs.data()+size_t(recId)*kRecWords;
-    if (rec[kRecFlags]&4) return "cursor"; // cursor
-    const auto* pr=block(p.states,rec[kRecProj],sizeof(ProjState)/4);
-    const auto* light=block(p.states,rec[kRecLights],sizeof(LightState)/4);
-    const auto* pix=block(p.states,rec[kRecPixel],sizeof(PixelState)/4);
-    u32 pos=rec[kRecMtxIdxA]&63;
-    if (d.flags&VF_POSMTX) {
-        pos=verts[idx[0]*stride+3];
-        for (unsigned j=1;j<d.idxCount;++j)
-            if (verts[idx[j]*stride+3]!=pos) return "matrices";
-    }
-    if (pos>61) return "posicion";
-    const auto* m=block(p.rows,size_t(rec[kRecPosSlots+pos/3])+pos%3,12);
-    if (!pr || !light || !pix || !m) return "estado";
-    if (first) {
-        if (auto why=coverageFailure(d,uid,idx,verts,stride,m,pr,x,front)) return why;
+        const u32 id=p.vtxRec[ordinal];
+        if (!i) ids[0]=id;
+        if (id==ids[split!=0]) continue;
+        // El primer dibujo demuestra la cobertura con una sola matriz.
+        // En otro lote aceptar solo A...A B...B, con triángulos completos.
+        if (!multi || first) return "registros";
+        if (i%3 || d.idxCount%3) return "registro_mixto";
+        if (split) return "mas_de_dos_tramos";
+        ids[1]=id;
+        split=i;
     }
     // Los desplazamientos y números de textura temporales pueden cambiar
     // entre cuadros. Se comparan las referencias resueltas de cada lote.
@@ -171,21 +213,13 @@ inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,b
         state.tex[u]=0;
     }
     if (!key.add(state) || !key.add(uid) || !key.bytes(idx,d.idxCount*4) || !key.bytes(verts,words*4) ||
-        !key.bytes(rec+kRecMtxIdxA,3*4) || !key.bytes(m,12*4) || !key.bytes(pr,sizeof(ProjState)) ||
-        !key.bytes(light,sizeof(LightState)) || !key.bytes(pix,sizeof(PixelState))) return "capacidad";
-    if (d.flags&(VF_NRM|VF_NBT)) {
-        const unsigned normal=pos&31;
-        const auto* nm=block(p.rows,size_t(rec[kRecNrmSlots+normal/3])+normal%3,12);
-        if (!nm || !key.bytes(nm,48)) return "normal";
-    }
-    for (unsigned u=0;u<uid.numTexGens;++u) {
-        unsigned midx=(u<4 ? rec[kRecMtxIdxA]>>(6*(u+1)) : rec[kRecMtxIdxB]>>(6*(u-4)))&63;
-        const auto* tm=block(p.rows,size_t(rec[kRecPosSlots+midx/3])+midx%3,12);
-        if (!tm || !key.bytes(tm,48)) return "matriz_tex";
-        if (uid.dualTex) {
-            const auto* post=block(p.rows,rec[kRecPost+u],12);
-            if (!post || !key.bytes(post,48)) return "post";
-        }
+        !key.add(split)) return "capacidad";
+    if (auto why=appendRecord(key,p,d,uid,idx,split ? split : d.idxCount,verts,stride,ids[0],x,first,front))
+        return why;
+    if (split) {
+        if (auto why=appendRecord(key,p,d,uid,idx+split,d.idxCount-split,verts,stride,ids[1],x,false,front))
+            return why;
+        *multi=true;
     }
     return nullptr;
 }
@@ -245,11 +279,15 @@ struct Probe {
 };
 
 struct TileStats {
+    unsigned multiEligible=0,multiHits=0;
     Rejections rejected;
     unsigned frames=0,eligible=0,hits=0,duplicates=0,unknown=0;
     void finish() {
         port_log("[ss-tiles] modo=%u n=120 patron=%u aptas=%u aciertos=%u duplicadas=%u sin_prueba=%u",
                  unsigned(tilesEnabled()),frames,eligible,hits,duplicates,unknown);
+        port_log("[ss-multirec] modo=%u aptas=%u aciertos=%u",
+                 unsigned(multiEnabled()),multiEligible,multiHits);
+        multiEligible=multiHits=0;
         rejected.flush(false,true);
         frames=eligible=hits=duplicates=unknown=0;
     }
@@ -326,7 +364,7 @@ struct Cache {
         active=wide ? 2u : bits;
         if ((bits&2) && !store) store=std::make_unique<Store>();
     }
-    const char* check(const Prepared& p,const Item& it,Key& next,unsigned& batch) const {
+    const char* check(const Prepared& p,const Item& it,Key& next,unsigned& batch,bool* multi=nullptr) const {
         const unsigned x=it.copy[1]&1023;
         const u32 key=it.copy[3]&ss_copies::mask;
         for (unsigned i=0;i<count;++i) {
@@ -345,7 +383,7 @@ struct Cache {
         if (!next.add(key) || !next.add(it.copy[9]) || !next.add(it.copyPixFmt)) return "capacidad";
         for (auto* d=first;d!=&it;++d) {
             batch=unsigned(d-first)+1;
-            if (auto why=batchFailure(next,p,*d,int(x),d==first,probe.active ? 0 : GLenum(front))) return why;
+            if (auto why=batchFailure(next,p,*d,int(x),d==first,probe.active ? 0 : GLenum(front),multi)) return why;
         }
         return nullptr;
     }
@@ -360,7 +398,8 @@ struct Cache {
         unsigned batch=0;
         auto& next=store->scratch;
         const unsigned x=it.copy[1]&1023;
-        if (auto why=check(p,it,next,batch)) {
+        bool multi=false;
+        if (auto why=check(p,it,next,batch,wide && multiEnabled() ? &multi : nullptr)) {
             (wide ? extra.rejected : rejected).add(why,x,it.copy[3]&ss_copies::mask,batch);
             if (!strcmp(why,"duplicada")) ++(wide ? extra.duplicates : duplicates);
             else ++(wide ? extra.unknown : unknown);
@@ -369,6 +408,10 @@ struct Cache {
         auto& slot=store->tile[x/32];
         ++(wide ? extra.eligible : eligible);
         bool hit=resident && slot.epoch && slot.epoch+1==epoch && next.same(slot.key);
+        if (multi) {
+            ++extra.multiEligible;
+            if (hit) ++extra.multiHits;
+        }
         if (hit) ++(wide ? extra.hits : hits);
         else slot.key.save(next);
         slot.epoch=epoch;
