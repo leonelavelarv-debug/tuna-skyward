@@ -159,45 +159,132 @@ void main(){c=texture(tex,vec2(.5));})";
     assert(rejected.used==1 && rejected.entries[0].columns==0x81 &&
            rejected.entries[0].count==2 && rejected.entries[0].dst==100);
     rejected={};
-    // Fuera del patrón, incluso dos ejecuciones idénticas copian de verdad.
-    // El píxel leído en run() también debe cambiar al actualizar la entrada.
-    im.ssMenu={};
-    p.items[0].blend=0;
-    for (unsigned n:{28u,30u,31u,32u}) {
-        while (p.items.size()<n+13) {
-            auto extra=last;
-            extra.copy[3]=500+p.items.size();
-            p.items.push_back(extra);
+    // Verificar los dos triángulos, incluidas las orientaciones opuestas.
+    item=p.items[2];
+    item.cull=1;
+    item.cullFace=GL_BACK;
+    auto reason=[&](GLenum front) {
+        k.count=k.used=0;
+        return ss_menu::batchFailure(k,p,item,32,true,front);
+    };
+    assert(!reason(GL_CCW));
+    assert(!strcmp(reason(GL_CW),"cull_oculta"));
+    assert(!strcmp(reason(0),"cull"));
+    item.cullFace=GL_FRONT;
+    assert(!reason(GL_CW));
+    assert(!strcmp(reason(GL_CCW),"cull_oculta"));
+    item.cullFace=GL_FRONT_AND_BACK;
+    assert(!strcmp(reason(GL_CCW),"cull_ambas"));
+    item.cullFace=GL_BACK;
+    std::swap(p.indices[4],p.indices[5]);
+    assert(!strcmp(reason(GL_CCW),"cull_oculta"));
+    std::swap(p.indices[4],p.indices[5]);
+    if (ss_menu::tilesEnabled() && (mode&2)) {
+        p.items[0].blend=0;
+        for (auto& d:p.items) if (d.type==IT_DRAW) {
+            d.cull=1;
+            d.cullFace=GL_BACK;
         }
-        im.ssMenu.frames=(n==28?0:n==30?30:n==31?60:90);
-        run(0,193);
-        assert(!im.ssMenu.active && !im.ssMenu.pattern && !im.ssMenu.store);
-        assert(im.ssMenu.probe.active==bool(mode&2));
-        run(0,193);
-        assert(!im.ssMenu.probe.active);
+        for (unsigned n:{28u,30u,31u,32u}) {
+            im.ssMenu={};
+            while (p.items.size()<n+13) {
+                auto extra=last;
+                extra.copy[3]=500+p.items.size();
+                p.items.push_back(extra);
+            }
+            upload(193);
+            run(0,193);
+            assert(im.ssMenu.wide && !im.ssMenu.pattern && !im.ssMenu.extra.hits);
+            run(0,193);
+            assert(im.ssMenu.extra.hits==11 && im.ssMenu.extra.duplicates==4);
+            upload(76);
+            run(0,76);
+            assert(im.ssMenu.extra.hits==11);
+            run(0,76);
+            assert(im.ssMenu.extra.hits==22 && !im.ssMenu.avoided);
+            // Un cuadro sin el patrón invalida toda continuidad.
+            p.items.resize(27+13);
+            run(0,76);
+            assert(!im.ssMenu.active && im.ssMenu.extra.hits==22);
+            while (p.items.size()<n+13) {
+                auto extra=last;
+                extra.copy[3]=500+p.items.size();
+                p.items.push_back(extra);
+            }
+            run(0,76);
+            assert(im.ssMenu.extra.hits==22);
+            im.ssMenu.frames=119;
+            im.ssMenu.finish();
+            assert(!im.ssMenu.extra.frames && !im.ssMenu.extra.hits);
+        }
+        // Dos lotes por región en la captura. Un primer lote oculto
+        // invalida la prueba aunque el segundo escriba el color esperado.
+        im.ssMenu={};
+        auto overlay=p.items[0];
+        p.items.insert(p.items.begin()+1,overlay);
+        run(0,76);
+        run(0,76);
+        assert(im.ssMenu.extra.hits==11);
+        p.items[0].cullFace=GL_FRONT;
+        run(0,76);
+        assert(im.ssMenu.extra.hits==21 && im.ssMenu.extra.unknown==1);
+        p.items[0].cullFace=GL_BACK;
+        run(0,76);
+        assert(im.ssMenu.extra.hits==31);
+        run(0,76);
+        assert(im.ssMenu.extra.hits==42);
+        p.items.erase(p.items.begin()+1);
+        auto zcopy=last;
+        zcopy.copyPixFmt=3;
+        zcopy.copy[3]=900;
+        p.items.push_back(zcopy);
+        im.ssMenu.begin(p,true,640,528,mode);
+        assert(im.ssMenu.count==33 && im.ssMenu.wide);
+        p.items.push_back(zcopy);
+        im.ssMenu.begin(p,true,640,528,mode);
+        assert(!im.ssMenu.active && !im.ssMenu.wide);
+        printf("OK caché 28/30/31/32 con descarte de caras y actualización de textura\n");
+    } else {
+        // Fuera del patrón, incluso dos ejecuciones idénticas copian de verdad.
+        // El píxel leído en run() también debe cambiar al actualizar la entrada.
+        im.ssMenu={};
+        p.items[0].blend=0;
+        for (unsigned n:{28u,30u,31u,32u}) {
+            while (p.items.size()<n+13) {
+                auto extra=last;
+                extra.copy[3]=500+p.items.size();
+                p.items.push_back(extra);
+            }
+            im.ssMenu.frames=(n==28?0:n==30?30:n==31?60:90);
+            run(0,193);
+            assert(!im.ssMenu.active && !im.ssMenu.pattern && !im.ssMenu.store);
+            assert(im.ssMenu.probe.active==bool(mode&2));
+            run(0,193);
+            assert(!im.ssMenu.probe.active);
+        }
+        upload(52);
+        run(0,52);
+        auto& probe=im.ssMenu.probe;
+        assert(!im.ssMenu.eligible && !im.ssMenu.unknown && !im.ssMenu.duplicates && !im.ssMenu.avoided);
+        if (mode&2) {
+            assert(probe.sampled==4 && probe.checked==52 && probe.eligible==44);
+            assert(probe.rejected.used==1 && probe.rejected.entries[0].count==8);
+        } else assert(!probe.checked && !probe.sampled);
+        im.ssMenu.frames=119;
+        im.ssMenu.finish();
+        assert(!probe.checked && !probe.sampled && !probe.rejected.used);
+        // 32 copias de color más una de Z. La sonda puede medir 33, la caché no.
+        auto zcopy=last;
+        zcopy.copyPixFmt=3;
+        p.items.push_back(zcopy);
+        im.ssMenu.begin(p,true,640,528,3);
+        assert(probe.active && !im.ssMenu.active && probe.color[0]==32 && probe.tiles[0]==13);
+        while (p.items.size()<65+13) p.items.push_back(zcopy);
+        im.ssMenu.begin(p,true,640,528,3);
+        assert(!probe.active && !im.ssMenu.active && probe.excess==1);
+        im.ssMenu.begin(p,false,640,528,3);
+        assert(!probe.active && !im.ssMenu.active && probe.blocked==1);
     }
-    upload(52);
-    run(0,52);
-    auto& probe=im.ssMenu.probe;
-    assert(!im.ssMenu.eligible && !im.ssMenu.unknown && !im.ssMenu.duplicates && !im.ssMenu.avoided);
-    if (mode&2) {
-        assert(probe.sampled==4 && probe.checked==52 && probe.eligible==44);
-        assert(probe.rejected.used==1 && probe.rejected.entries[0].count==8);
-    } else assert(!probe.checked && !probe.sampled);
-    im.ssMenu.frames=119;
-    im.ssMenu.finish();
-    assert(!probe.checked && !probe.sampled && !probe.rejected.used);
-    // 32 copias de color más una de Z. La sonda puede medir 33, la caché no.
-    auto zcopy=last;
-    zcopy.copyPixFmt=3;
-    p.items.push_back(zcopy);
-    im.ssMenu.begin(p,true,640,528,3);
-    assert(probe.active && !im.ssMenu.active && probe.color[0]==32 && probe.tiles[0]==13);
-    while (p.items.size()<65+13) p.items.push_back(zcopy);
-    im.ssMenu.begin(p,true,640,528,3);
-    assert(!probe.active && !im.ssMenu.active && probe.excess==1);
-    im.ssMenu.begin(p,false,640,528,3);
-    assert(!probe.active && !im.ssMenu.active && probe.blocked==1);
     glDeleteBuffers(1,&im.ibo);
     glDeleteBuffers(1,&im.vbo);
     glDeleteProgram(prog);

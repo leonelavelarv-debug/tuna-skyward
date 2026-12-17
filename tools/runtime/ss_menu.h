@@ -9,6 +9,16 @@ inline unsigned mode() {
     return bits;
 }
 
+// Activación explícita durante las pruebas en H700. El modo anterior
+// sigue disponible sin cambiar el resto de la configuración.
+inline bool tilesEnabled() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("TUNA_SS_TILES");
+        return v && v[0]=='1' && !v[1];
+    }();
+    return enabled;
+}
+
 // No conservar los recursos del juego ni confiar en hashes de contenido.
 // Comparamos los datos de entrada y la identidad de las texturas vivas.
 struct Key {
@@ -51,9 +61,12 @@ static_assert(sizeof(Store)<176*1024);
 // nullptr indica que se comprobó la independencia. Al fallar se conserva
 // la primera causa, sin evaluar accesos que requieren comprobaciones previas.
 inline const char* coverageFailure(const Item& d,const ShaderUid& uid,const u32* indices,
-                   const u32* verts,unsigned stride,const float* matrix,const float* proj,int x) {
+                   const u32* verts,unsigned stride,const float* matrix,const float* proj,int x,GLenum front) {
     if (d.idxCount!=6) return "primer_quad";
-    if (d.cull) return "cull";
+    if (d.cull) {
+        if (front!=GL_CCW && front!=GL_CW) return "cull";
+        if (d.cullFace!=GL_BACK && d.cullFace!=GL_FRONT) return "cull_ambas";
+    }
     if ((d.colorMask&7)!=7) return "mascara_color";
     if ((uid.alphaFunc&63)!=63) return "alfa";
     if (d.blend && !(d.srcRGB==GL_ONE && d.dstRGB==GL_ZERO && d.eq==GL_FUNC_ADD)) return "mezcla";
@@ -63,6 +76,7 @@ inline const char* coverageFailure(const Item& d,const ShaderUid& uid,const u32*
     int vw=int(lroundf(d.vp[2])),vh=int(lroundf(d.vp[3]));
     if (vw<32 || vh<32 || vw>640 || vh>528) return "viewport";
     unsigned tri[2]{};
+    float tx[3],ty[3];
     u32 corners[4]={~0u,~0u,~0u,~0u};
     for (unsigned i=0;i<6;++i) {
         const u32 id=indices[i];
@@ -75,6 +89,18 @@ inline const char* coverageFailure(const Item& d,const ShaderUid& uid,const u32*
         float cx=dot(proj,m,n,p),cy=dot(proj+4,m,n,p),cz=dot(proj+8,m,n,p);
         float z=cz*proj[16]+proj[17];
         if (!(z>=0 && z<=16777215.f && fabsf(cx)<=1.0001f && fabsf(cy)<=1.0001f)) return "clip";
+        if (d.cull) {
+            // W es 1 y la escala de ambos ejes es positiva. Usar Y de GL
+            // antes de pasar al origen superior izquierdo de la Wii.
+            tx[i%3]=cx;
+            ty[i%3]=cy;
+            if (i%3==2) {
+                const float area=(tx[1]-tx[0])*(ty[2]-ty[0])-(ty[1]-ty[0])*(tx[2]-tx[0]);
+                if (!(fabsf(area)>1.e-5f)) return "cull_degenerada";
+                const bool facing=(area>0)==(front==GL_CCW);
+                if (facing==(d.cullFace==GL_FRONT)) return "cull_oculta";
+            }
+        }
         float px=vx+(1+cx)*vw*.5f,py=vy+(1-cy)*vh*.5f;
         // Margen de 0.4 píxeles como mínimo entre el borde y el centro.
         if (!((px<=x+.1f || px>=x+31.9f) && (py<=456.1f || py>=487.9f))) return "cobertura";
@@ -91,7 +117,7 @@ inline const float* block(const std::vector<float>& vec,size_t start,size_t word
     const size_t off=size_t(start)*4;
     return off<=vec.size() && words<=vec.size()-off ? vec.data()+off : nullptr;
 }
-inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,bool first) {
+inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,bool first,GLenum front=0) {
     if (!d.program || d.uid>=p.uids.size()) return "programa";
     if (d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36) return "primitiva";
     if ((d.copyPixFmt&7)!=0) return "formato";
@@ -129,7 +155,7 @@ inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,b
     const auto* m=block(p.rows,size_t(rec[kRecPosSlots+pos/3])+pos%3,12);
     if (!pr || !light || !pix || !m) return "estado";
     if (first) {
-        if (auto why=coverageFailure(d,uid,idx,verts,stride,m,pr,x)) return why;
+        if (auto why=coverageFailure(d,uid,idx,verts,stride,m,pr,x,front)) return why;
     }
     // Los desplazamientos y números de textura temporales pueden cambiar
     // entre cuadros. Se comparan las referencias resueltas de cada lote.
@@ -183,14 +209,15 @@ struct Rejections {
         if (used>=sizeof(entries)/sizeof(*entries)) { ++overflow; return; }
         entries[used++]={why,1,1u<<(x/32),dst,batch};
     }
-    void flush(bool sample=false) {
+    void flush(bool sample=false,bool wide=false) {
         for (unsigned i=0;i<used;++i) {
             const auto& e=entries[i];
-            port_log(sample ? "[ss-sonda-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u" :
+            port_log(wide ? "[ss-tiles-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u" :
+                     sample ? "[ss-sonda-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u" :
                               "[ss-menu-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u",
                      e.reason,e.count,e.columns,e.dst,e.batch);
         }
-        if (overflow) port_log(sample ? "[ss-sonda-rechazo] motivo=otros n=%u" :
+        if (overflow) port_log(wide ? "[ss-tiles-rechazo] motivo=otros n=%u" : sample ? "[ss-sonda-rechazo] motivo=otros n=%u" :
                                          "[ss-menu-rechazo] motivo=otros n=%u",overflow);
         used=overflow=0;
     }
@@ -217,7 +244,21 @@ struct Probe {
     }
 };
 
+struct TileStats {
+    Rejections rejected;
+    unsigned frames=0,eligible=0,hits=0,duplicates=0,unknown=0;
+    void finish() {
+        port_log("[ss-tiles] modo=%u n=120 patron=%u aptas=%u aciertos=%u duplicadas=%u sin_prueba=%u",
+                 unsigned(tilesEnabled()),frames,eligible,hits,duplicates,unknown);
+        rejected.flush(false,true);
+        frames=eligible=hits=duplicates=unknown=0;
+    }
+};
+
 struct Cache {
+    TileStats extra;
+    bool wide=false;
+    GLint front=0;
     Probe probe;
     Rejections rejected;
     std::unique_ptr<Store> store;
@@ -243,7 +284,8 @@ struct Cache {
     void begin(const Prepared& p,bool flat,int width,int height,unsigned bits) {
         ++epoch;
         active=count=0;
-        pattern=false;
+        pattern=wide=false;
+        const bool extend=(bits&2) && tilesEnabled();
         probe.active=false;
         const bool sample=(bits&2) && frames%30==0;
         if (!flat || width!=640 || height!=528 || !p.frame || p.pendingDraws) {
@@ -253,16 +295,20 @@ struct Cache {
         unsigned color=0,tiles=0;
         for (const auto& item:p.items) {
             if (item.type!=IT_COPY || (item.copy[9]&ss_copies::xfb)) continue;
-            if (count>=(sample ? 64u : 32u)) {
+            if (count>=(sample ? 64u : extend ? 33u : 32u)) {
                 if (sample) ++probe.excess;
                 return;
             }
             copies[count++]=size_t(&item-p.items.data());
-            if ((item.copyPixFmt&7)!=3 && ++color>20 && !sample) return;
+            if ((item.copyPixFmt&7)!=3 && ++color>(extend ? 32u : 20u) && !sample) return;
             if (tile(item)) ++tiles;
         }
-        // Ninguna muestra amplía el patrón que permite omitir transferencias.
-        if (count>32 || color!=20 || tiles!=13) {
+        // Los formatos capturados tienen hasta una copia Z adicional.
+        // Nunca se usa un inventario incompleto para excluir duplicados.
+        wide=extend && tiles==13 && count<=color+1 &&
+             (color==28 || color==30 || color==31 || color==32);
+        pattern=count<=32 && color==20 && tiles==13;
+        if (!pattern && !wide) {
             if (sample && probe.sampled<4) {
                 probe.color[probe.sampled]=color;
                 probe.tiles[probe.sampled++]=tiles;
@@ -271,9 +317,13 @@ struct Cache {
             return;
         }
         if (sample) ++probe.exact;
-        pattern=true;
-        ++matched;
-        active=bits;
+        // El renderer no cambia glFrontFace. Consultar una vez por contexto,
+        // sin imponer cambios de estado a los dibujos del juego.
+        if (extend && !front) glGetIntegerv(GL_FRONT_FACE,&front);
+        if (wide) ++extra.frames;
+        else ++matched;
+        // Las escenas adicionales mantienen la invalidación normal al fallar.
+        active=wide ? 2u : bits;
         if ((bits&2) && !store) store=std::make_unique<Store>();
     }
     const char* check(const Prepared& p,const Item& it,Key& next,unsigned& batch) const {
@@ -295,7 +345,7 @@ struct Cache {
         if (!next.add(key) || !next.add(it.copy[9]) || !next.add(it.copyPixFmt)) return "capacidad";
         for (auto* d=first;d!=&it;++d) {
             batch=unsigned(d-first)+1;
-            if (auto why=batchFailure(next,p,*d,int(x),d==first)) return why;
+            if (auto why=batchFailure(next,p,*d,int(x),d==first,probe.active ? 0 : GLenum(front))) return why;
         }
         return nullptr;
     }
@@ -311,15 +361,15 @@ struct Cache {
         auto& next=store->scratch;
         const unsigned x=it.copy[1]&1023;
         if (auto why=check(p,it,next,batch)) {
-            rejected.add(why,x,it.copy[3]&ss_copies::mask,batch);
-            if (!strcmp(why,"duplicada")) ++duplicates;
-            else ++unknown;
+            (wide ? extra.rejected : rejected).add(why,x,it.copy[3]&ss_copies::mask,batch);
+            if (!strcmp(why,"duplicada")) ++(wide ? extra.duplicates : duplicates);
+            else ++(wide ? extra.unknown : unknown);
             return false;
         }
         auto& slot=store->tile[x/32];
-        ++eligible;
+        ++(wide ? extra.eligible : eligible);
         bool hit=resident && slot.epoch && slot.epoch+1==epoch && next.same(slot.key);
-        if (hit) ++hits;
+        if (hit) ++(wide ? extra.hits : hits);
         else slot.key.save(next);
         slot.epoch=epoch;
         return hit;
@@ -331,6 +381,7 @@ struct Cache {
                  mode(),frames,matched,eligible,hits,duplicates,unknown,avoided,cost/(1e6*frames),
                  matched ? bindTime/(1e6*matched) : 0.,matched ? invalidTime/(1e6*matched) : 0.);
         rejected.flush();
+        extra.finish();
         probe.finish();
         frames=matched=eligible=hits=duplicates=unknown=avoided=0;
         cost=bindTime=invalidTime=0;
