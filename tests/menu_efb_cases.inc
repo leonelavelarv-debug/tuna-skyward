@@ -185,6 +185,99 @@ void main(){c=texture(tex,vec2(.5));})";
             d.cull=1;
             d.cullFace=GL_BACK;
         }
+        if (ss_menu::rowMode()) {
+            auto saved=p.items;
+            while (p.items.size()<43) {
+                auto extra=last;
+                extra.copy[3]=500+p.items.size();
+                p.items.push_back(extra);
+            }
+            ss_menu::Row row;
+            ss_copies::Plan actions{};
+            auto plan=[&]() { row.plan(p,1,0,actions); return row.end; };
+            assert(plan()==24 && row.count==12);
+            for (unsigned j=0;j<12;++j) assert(row.order[11+j]==&p.items[2*j+1]);
+            auto orig=p.items[2];
+            p.items[2].tex[0]=0xc0000064; // lee el primer destino
+            assert(plan()==1);
+            p.items[2]=orig;
+            p.items[2].sc[0]=0;
+            assert(plan()==24); // viewport de triángulos disjunto
+            p.items[2].prim=GL_LINES;
+            assert(plan()==1);
+            p.items[2].prim=GL_TRIANGLES;
+            p.items[2].vp[0]=0;
+            assert(plan()==1);
+            p.items[2]=orig;
+            p.items[2].copyPixFmt=1;
+            assert(plan()==1);
+            p.items[2].type=IT_MARKER;
+            assert(plan()==1);
+            p.items[2]=orig;
+            actions.actions[1]=ss_copies::Dead;
+            assert(plan()==1);
+            actions.actions[1]=ss_copies::Write;
+            p.items[3].copy[3]=100;
+            assert(plan()==1);
+            p.items[3].copy[3]=101;
+            // Repetir con los destinos calientes y una textura modificada.
+            // Comprobar todos los colores y los borrados de profundidad.
+            auto& rs=ss_menu::rowStats;
+            rs={};
+            im.ssMenu={};
+            for (unsigned round=0;round<3;++round) {
+                const bool active=ss_menu::rowMode()==1 || round==1;
+                assert(rs.active()==active);
+                for (unsigned pass=0;pass<2;++pass) {
+                    unsigned char red=55+round;
+                    if (!pass) upload(red);
+                    run(0,red);
+                    assert(rs.groups==(active ? pass+1 : 0));
+                    assert(rs.issued==(active ? 12+pass : 0));
+                    assert(rs.clears==(active ? 12*(pass+1) : 0));
+                    for (unsigned j=0;j<12;++j) {
+                        auto& c=im.copies.at(copyKey(0,(100+j)<<5));
+                        glBindFramebuffer(GL_FRAMEBUFFER,c.fbo);
+                        unsigned char px[4]{};
+                        glReadPixels(31,31,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
+                        assert(px[0]==red && px[1]==18 && px[2]==37);
+                        glBindFramebuffer(GL_FRAMEBUFFER,src.fbo);
+                        uint32_t color=~0u,z=0;
+                        glReadPixels(j*32+4,52,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&color);
+                        glReadPixels(j*32+4,52,1,1,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,&z);
+                        assert(!color && std::abs(int(z>>8)-0x600000)<=1);
+                    }
+                    assert(glGetError()==GL_NO_ERROR);
+                }
+                while (rs.frames) rs.finish();
+                bool prev=rs.active();
+                for (unsigned i=0;i<120;++i) rs.finish();
+                assert(rs.active()==prev);
+            }
+            // Una región sin borrado debe sobrevivir al resto de la fila.
+            p.items[3].copy[9]&=~ss_copies::clear;
+            upload(87);
+            run(0,87);
+            glBindFramebuffer(GL_FRAMEBUFFER,src.fbo);
+            unsigned char kept[4]{};
+            glReadPixels(33,52,1,1,GL_RGBA,GL_UNSIGNED_BYTE,kept);
+            assert(kept[0]==87 && kept[1]==18 && kept[2]==37 && rs.clears==11);
+            p.items[3].copy[9]|=ss_copies::clear;
+            // Un consumidor del primer destino tiene que verlo actualizado.
+            upload(193);
+            p.items[2].tex[0]=0x80000064u;
+            run(0,193);
+            assert(rs.reads>0);
+            auto& dep=im.copies.at(copyKey(0,101u<<5));
+            glBindFramebuffer(GL_FRAMEBUFFER,dep.fbo);
+            unsigned char px[4]{};
+            glReadPixels(1,1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
+            assert(px[0]==193 && glGetError()==GL_NO_ERROR);
+            p.items=saved;
+            im.ssMenu={};
+            rs={};
+            puts("OK fila con dependencias, borrados, caché y alternancia");
+        }
         if (ss_menu::pairsEnabled()) {
             im.ssMenu={};
             while (p.items.size()<30+13) {

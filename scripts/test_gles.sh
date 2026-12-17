@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Con Mesa en WSL/Linux: probar el shader real sobre píxeles de profundidad conocidos.
 set -euo pipefail
+export TUNA_SS_FILA=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
 GX="${1:-$WS/runtime-skyward-soup01/tuna_gx}"
@@ -29,6 +30,14 @@ TUNA_DEBUG=0 TUNA_SS_TILES=0 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUN
 for lotes in 0 7; do
     TUNA_DEBUG=0 TUNA_SS_POST=2 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
       EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+done
+
+# Fila de 32 × 32, fija y alternada, por shader y blit.
+for fila in 1 2; do
+    for lotes in 0 7; do
+        TUNA_DEBUG=0 TUNA_SS_FILA="$fila" TUNA_SS_POST=0 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+          EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+    done
 done
 
 # Control con la caché de un registro aunque TILES esté activo.

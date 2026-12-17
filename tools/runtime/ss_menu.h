@@ -499,4 +499,103 @@ struct Cache {
         cost=bindTime=invalidTime=0;
     }
 };
+
+// En la fila de 32x32, completar primero los dibujos independientes,
+// luego transferir los destinos y al final aplicar los borrados. El orden
+// de cada clase se conserva. Los punteros pertenecen al Prepared original.
+inline unsigned rowMode() {
+    static const unsigned mode=[] {
+        const char* v=std::getenv("TUNA_SS_FILA");
+        return v && (*v=='1' || *v=='2') && !v[1] ? unsigned(*v-'0') : 0u;
+    }();
+    return mode;
+}
+struct RowStats {
+    unsigned frames=0, eligible=0, groups=0, copies=0, issued=0, clears=0;
+    unsigned reads=0, overlaps=0;
+    bool alternate=false;
+    bool active() const { return rowMode()==1 || (rowMode()==2 && alternate); }
+    void finish() {
+        if (++frames<120) return;
+        if (rowMode())
+            port_log("[ss-fila] modo=%u ruta=%u n=%u aptos=%u grupos=%u copias=%u emitidas=%u borrados=%u lecturas=%u cruces=%u",
+                     rowMode(),unsigned(active()),frames,eligible,groups,copies,issued,clears,reads,overlaps);
+        if (rowMode()==2 && eligible) alternate=!alternate;
+        frames=eligible=groups=copies=issued=clears=reads=overlaps=0;
+    }
+};
+inline RowStats rowStats;
+
+namespace {
+struct Row {
+    static constexpr unsigned capacity=64;
+    const Item* order[capacity];
+    const Item* pending[12];
+    size_t begin=0,end=0;
+    unsigned count=0;
+
+    // GLES recorta los triángulos al viewport. Para líneas o puntos solo
+    // el scissor garantiza que la cobertura no alcanza otra columna.
+    static bool outside(const Item& d,int x) {
+        if (d.sc[2]<=x || d.sc[0]>=x+32 || d.sc[3]<=456 || d.sc[1]>=488) return true;
+        if (d.prim!=GL_TRIANGLES) return false;
+        for (float v:d.vp) if (!(v>=0 && v<=640)) return false;
+        int left=int(lroundf(d.vp[0])),top=int(lroundf(d.vp[1]));
+        int w=int(lroundf(d.vp[2])),h=int(lroundf(d.vp[3]));
+        return w>0 && h>0 && (left+w<=x || left>=x+32 || top+h<=456 || top>=488);
+    }
+    bool independent(const Item& d) const {
+        for (unsigned j=0;j<count;++j) {
+            const auto* c=pending[j]->copy;
+            for (unsigned u=0;u<8;++u) {
+                if (!(d.texMask&(1u<<u))) continue;
+                const auto t=d.tex[u];
+                if (t!=~0u && (t&0x80000000u) && (t&ss_copies::mask)==(c[3]&ss_copies::mask)) {
+                    ++rowStats.reads;
+                    return false;
+                }
+            }
+            if (!outside(d,int(c[1]&1023))) {
+                ++rowStats.overlaps;
+                return false;
+            }
+        }
+        return true;
+    }
+    void plan(const Prepared& p,size_t start,unsigned ordinal,const ss_copies::Plan& actions) {
+        const auto& items=p.items;
+        begin=end=start;
+        count=0;
+        unsigned draws=0,accepted=0;
+        const auto pf=items[start].copyPixFmt;
+        for (size_t i=start;i<items.size() && i-start<capacity && count<12;++i) {
+            const auto& it=items[i];
+            if (it.copyPixFmt!=pf) break;
+            if (it.type==IT_DRAW) {
+                if (!it.program || !it.idxCount || it.useVr || it.uid>=p.uids.size() ||
+                    p.uids[it.uid].logicOr8 || !independent(it)) break;
+                order[draws++]=&it;
+                continue;
+            }
+            if (!Cache::tile(it) || actions.at(ordinal+count)!=ss_copies::Write ||
+                isKeptEfbCopy((it.copy[3]&ss_copies::mask)<<5)) break;
+            bool duplicate=false;
+            for (unsigned j=0;j<count;++j) {
+                const auto* c=pending[j]->copy;
+                if ((c[1]&1023)==(it.copy[1]&1023) ||
+                    (c[3]&ss_copies::mask)==(it.copy[3]&ss_copies::mask)) duplicate=true;
+            }
+            if (duplicate) break;
+            pending[count++]=&it;
+            accepted=draws;
+        }
+        // Los dibujos tras la última copia aceptada conservan su posición.
+        if (count<2 || !accepted) return;
+        for (unsigned j=0;j<count;++j) order[accepted+j]=pending[j];
+        end=start+accepted+count;
+        ++rowStats.groups;
+        rowStats.copies+=count;
+    }
+};
+} // namespace
 } // namespace ss_menu

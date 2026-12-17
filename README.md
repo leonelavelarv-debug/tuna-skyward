@@ -162,6 +162,18 @@ Para comparar, usa `TUNA_SS_POST=2` con `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TU
 
 En `[ss-post]`, `ruta=0` indica shader y `ruta=1` indica blit. `w600` y `w608` cuentan las copias detectadas por ancho. `blits` cuenta las realmente transferidas por la ruta directa. Ignora bloques sin copias y compara cargas y recuentos similares. `cuadro_ms` mide solo el tiempo de CPU dentro de esas copias por cuadro y puede incluir esperas por trabajo anterior. Evalúa también el render completo de `[ss-render]`, el p95 de `[ss-efb]` y los FPS renderizados.
 
+### Agrupar copias de 32 × 32 en la RG35XX H
+
+La sesión con POST alternado mostró menos de 1 ms de diferencia media en el tramo estable y peores p95 con blit en cuatro pares consecutivos del tramo variable. Deja `TUNA_SS_POST=0` durante esta prueba. Se conserva el shader y la resolución.
+
+En `tunaskyward/env.txt`, usa `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_MULTIREC=1` y `TUNA_SS_PARES=0`. El ajuste `TUNA_SS_FILA=0` conserva el orden original y es el valor predeterminado. Con `1` se agrupan las regiones independientes. Con `2` se empieza en el orden original y se alterna al cerrar cada bloque de 120 cuadros que incluya el patrón de juego. El patrón específico del menú queda fuera.
+
+En la fila y=456 se terminan los dibujos independientes antes de copiar sus regiones a los destinos. Los borrados se aplican al cerrar el grupo. Se conservan los órdenes relativos de dibujos, copias y borrados. La agrupación se detiene si un dibujo lee un destino pendiente o puede tocar una región anterior, cambia el formato, se repite una región o destino, hay una marca de escena o una copia protegida. El plan tiene capacidad para 12 regiones y 64 operaciones, sin crear texturas adicionales.
+
+En `[ss-fila]`, `ruta=0` indica el orden normal y `ruta=1` permite la agrupación. `aptos` cuenta cuadros con el patrón, `grupos` las secuencias agrupadas y `copias` sus regiones. `emitidas` excluye los aciertos de la caché. `borrados` cuenta solicitudes conservadas, `lecturas` y `cruces` indican límites de agrupación. Los conteos no equivalen a cambios de framebuffer evitados.
+
+Tras reiniciar, mantén una zona fija unos 30 segundos y repite el mismo recorrido con giros durante dos minutos. Vigila ojos, caras, suelo, sombras y transparencias. Cierra con Select + Start y conserva el registro. Compara el render completo y el p95 de bloques similares, con atención a los que tengan pocos aciertos de `[ss-tiles]`. Para volver al orden original pon `TUNA_SS_FILA=0` y reinicia.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

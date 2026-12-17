@@ -330,6 +330,7 @@ GX_ALPHA_EDITS = (
     }
     const auto ssElapsed = port_host_time_ns() - ssStart;
     ssMenu.finish();
+    ss_menu::rowStats.finish();
     ss_copies::stats.finish();
     ss_efb::stats.finish(ssElapsed, ssPool.bytes);
     ss_render::profile.finish(ssElapsed, this->cur->indices.size(), this->cur->ssSmall);
@@ -791,9 +792,9 @@ GX_TEX_EDITS = {
         ("        glBindTexture(GL_TEXTURE_2D, src.depth);",
          "        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);", "solo origen color"),
         ("    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr);",
-         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr, bool ssCached=false, bool ssNoInvalidate=false);", "firma de grupo"),
+         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr, bool ssCached=false, bool ssNoInvalidate=false, bool ssLateClear=false);", "firma de grupo"),
         ("void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr) {",
-         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace, bool ssCached, bool ssNoInvalidate) {", "grupo de color"),
+         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace, bool ssCached, bool ssNoInvalidate, bool ssLateClear) {", "grupo de color"),
         ("""        glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -819,6 +820,18 @@ GX_TEX_EDITS = {
          """        // copyTex puede haber cambiado la textura activa al crear el destino.
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);""", "restaurar ambas fuentes"),
+        ("    if (clear) {", "    if (clear && !ssLateClear) {", "aplazar borrado de la fila"),
+        ("    for (const Item& it : items) {",
+         """    ss_menu::Row ssRow;
+    if (ssMenu.wide) ++ss_menu::rowStats.eligible;
+    const bool ssRows=ssMenu.wide && ss_menu::rowStats.active();
+    for (size_t ssIndex=0;ssIndex<items.size();++ssIndex) {
+        if (ssRows && ssIndex>=ssRow.end && items[ssIndex].type==IT_COPY &&
+            ssIndex && items[ssIndex-1].type==IT_DRAW && ss_menu::Cache::tile(items[ssIndex]))
+            ssRow.plan(*this->cur,ssIndex,ssOrdinal,ssPlan);
+        const bool ssInRow=ssIndex<ssRow.end;
+        const Item& it=ssInRow ? *ssRow.order[ssIndex-ssRow.begin] : items[ssIndex];""",
+         "orden de la fila independiente"),
         ("    int stopAfter = gDebugStopAfterDraws;",
          """    int stopAfter = gDebugStopAfterDraws;
     static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
@@ -865,8 +878,9 @@ GX_TEX_EDITS = {
                 ssMenu.cost+=port_host_time_ns()-begin;
             }
             const auto ssCopyStart=port_host_time_ns();
-            const Item* next=&it+1;
-            const bool adjacent=next!=items.data()+items.size() && next->type==IT_COPY &&
+            const bool rowEnd=ssInRow && ssIndex+1==ssRow.end;
+            const Item* next=ssInRow && !rowEnd ? ssRow.order[ssIndex+1-ssRow.begin] : &it+1;
+            const bool adjacent=!rowEnd && next!=items.data()+items.size() && next->type==IT_COPY &&
                                 next->copyPixFmt==it.copyPixFmt;
             const bool large=ssFlat && !gTunaDebugView && ss_copies::largePost(it,cur->width,cur->height);
             const bool direct=!cached && action==ss_copies::Write &&
@@ -875,18 +889,27 @@ GX_TEX_EDITS = {
             const bool group=!direct && ssGroupNext==&it && phase==ss_render::Color;
             ssGroupNext=nullptr;
             if (cached) {
-                // El color ya está en su destino. Las escrituras del juego y el
-                // borrado de color/Z siguen ocurriendo en el mismo orden.
-                if (it.copy[9]&ss_copies::clear) doCopy(it,*cur,r,false,false,false,nullptr,true);
+                // El color ya está en su destino. Dentro de una fila se
+                // conserva el borrado de color/Z para el final del grupo.
+                if (!ssInRow && (it.copy[9]&ss_copies::clear)) doCopy(it,*cur,r,false,false,false,nullptr,true);
             } else if (action==ss_copies::Write) {
-                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr,false,noInvalidate);
+                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr,false,noInvalidate,ssInRow);
+                if (ssInRow) ++ss_menu::rowStats.issued;
                 if (group) ++ss_copies::stats.grouped;
-                if (!direct && (ssMode&4) && adjacent && phase==ss_render::Color && !(it.copy[9]&ss_copies::clear))
+                if (!direct && (ssMode&4) && adjacent && phase==ss_render::Color && (ssInRow || !(it.copy[9]&ss_copies::clear)))
                     ssGroupNext=next;
             } else if (action==ss_copies::Dead) ++ss_copies::stats.dead;
             else ++ss_copies::stats.reused;
             // Incluso al omitir la última copia del grupo se debe restaurar el EFB.
-            if ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies && adjacent)
+            if (rowEnd) {
+                glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
+                for (unsigned j=0;j<ssRow.count;++j) {
+                    const Item& pending=*ssRow.pending[j];
+                    if (!(pending.copy[9]&ss_copies::clear)) continue;
+                    doCopy(pending,*cur,r,false,false,false,nullptr,true);
+                    ++ss_menu::rowStats.clears;
+                }
+            } else if (ssInRow || ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies && adjacent))
                 ++ss_render::profile.joins;
             else if ((ssMode&4) && (it.copy[9]&ss_copies::clear))
                 ++ss_render::profile.joins; // doCopy ya restauró el EFB para el borrado
