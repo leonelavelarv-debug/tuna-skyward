@@ -183,25 +183,49 @@ struct Rejections {
         if (used>=sizeof(entries)/sizeof(*entries)) { ++overflow; return; }
         entries[used++]={why,1,1u<<(x/32),dst,batch};
     }
-    void flush() {
+    void flush(bool sample=false) {
         for (unsigned i=0;i<used;++i) {
             const auto& e=entries[i];
-            port_log("[ss-menu-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u",
+            port_log(sample ? "[ss-sonda-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u" :
+                              "[ss-menu-rechazo] motivo=%s n=%u columnas=%03x primer_dst=%06x primer_lote=%u",
                      e.reason,e.count,e.columns,e.dst,e.batch);
         }
-        if (overflow) port_log("[ss-menu-rechazo] motivo=otros n=%u",overflow);
+        if (overflow) port_log(sample ? "[ss-sonda-rechazo] motivo=otros n=%u" :
+                                         "[ss-menu-rechazo] motivo=otros n=%u",overflow);
         used=overflow=0;
     }
 };
 
+// Una muestra fuera del patrón cada 30 cuadros. Nunca toca las entradas
+// de la caché real ni decide si se hace una transferencia.
+struct Probe {
+    Rejections rejected;
+    Key scratch;
+    unsigned sampled=0, blocked=0, excess=0, exact=0, checked=0, eligible=0;
+    unsigned color[4]{}, tiles[4]{};
+    bool active=false;
+    void finish() {
+        port_log("[ss-sonda] v=1 muestras=%u bloqueadas=%u exceso=%u patron=%u "
+                 "color_tiles=%u/%u,%u/%u,%u/%u,%u/%u evaluadas=%u aptas=%u",
+                 sampled,blocked,excess,exact,color[0],tiles[0],color[1],tiles[1],
+                 color[2],tiles[2],color[3],tiles[3],checked,eligible);
+        rejected.flush(true);
+        sampled=blocked=excess=exact=checked=eligible=0;
+        for (auto& v:color) v=0;
+        for (auto& v:tiles) v=0;
+        active=false;
+    }
+};
+
 struct Cache {
+    Probe probe;
     Rejections rejected;
     std::unique_ptr<Store> store;
     uint64_t epoch=0;
     unsigned frames=0,matched=0,eligible=0,hits=0,duplicates=0,unknown=0,avoided=0;
     int64_t cost=0;
     unsigned active=0;
-    size_t copies[32]{};
+    size_t copies[64]{};
     bool pattern=false;
     int64_t bindTime=0,invalidTime=0;
     void invalidate(GLenum target,const GLenum* color,bool measure,bool skip,int64_t start,int64_t bound) {
@@ -220,53 +244,79 @@ struct Cache {
         ++epoch;
         active=count=0;
         pattern=false;
-        if (!flat || width!=640 || height!=528 || !p.frame || p.pendingDraws) return;
+        probe.active=false;
+        const bool sample=(bits&2) && frames%30==0;
+        if (!flat || width!=640 || height!=528 || !p.frame || p.pendingDraws) {
+            if (sample) ++probe.blocked;
+            return;
+        }
         unsigned color=0,tiles=0;
         for (const auto& item:p.items) {
             if (item.type!=IT_COPY || (item.copy[9]&ss_copies::xfb)) continue;
-            if (count>=32) return;
+            if (count>=(sample ? 64u : 32u)) {
+                if (sample) ++probe.excess;
+                return;
+            }
             copies[count++]=size_t(&item-p.items.data());
-            if ((item.copyPixFmt&7)!=3 && ++color>20) return;
+            if ((item.copyPixFmt&7)!=3 && ++color>20 && !sample) return;
             if (tile(item)) ++tiles;
         }
-        // Solo el patrón observado durante la pausa. Es un filtro de coste,
-        // nunca se considera prueba de que una textura siga siendo idéntica.
-        if (color!=20 || tiles!=13) return;
+        // Ninguna muestra amplía el patrón que permite omitir transferencias.
+        if (count>32 || color!=20 || tiles!=13) {
+            if (sample && probe.sampled<4) {
+                probe.color[probe.sampled]=color;
+                probe.tiles[probe.sampled++]=tiles;
+                probe.active=tiles!=0;
+            }
+            return;
+        }
+        if (sample) ++probe.exact;
         pattern=true;
         ++matched;
         active=bits;
         if ((bits&2) && !store) store=std::make_unique<Store>();
     }
-    bool reuse(const Prepared& p,const Item& it,bool resident) {
+    const char* check(const Prepared& p,const Item& it,Key& next,unsigned& batch) const {
         const unsigned x=it.copy[1]&1023;
         const u32 key=it.copy[3]&ss_copies::mask;
         for (unsigned i=0;i<count;++i) {
             const auto& other=p.items[copies[i]];
             if (&other!=&it && ((other.copy[3]&ss_copies::mask)==key ||
                     (tile(other) && (other.copy[1]&1023)==x))) {
-                rejected.add("duplicada",x,key,0);
-                ++duplicates;
-                return false;
+                return "duplicada";
             }
         }
         const auto* first=&it;
         while (first!=p.items.data() && first[-1].type==IT_DRAW && &it-first<4) --first;
         if (first==&it || (first!=p.items.data() && first[-1].type==IT_DRAW)) {
-            rejected.add(first==&it ? "sin_dibujo" : "mas_de_cuatro",x,key,0);
-            ++unknown;
+            return first==&it ? "sin_dibujo" : "mas_de_cuatro";
+        }
+        next.used=next.count=0;
+        if (!next.add(key) || !next.add(it.copy[9]) || !next.add(it.copyPixFmt)) return "capacidad";
+        for (auto* d=first;d!=&it;++d) {
+            batch=unsigned(d-first)+1;
+            if (auto why=batchFailure(next,p,*d,int(x),d==first)) return why;
+        }
+        return nullptr;
+    }
+    void observe(const Prepared& p,const Item& it) {
+        unsigned batch=0;
+        ++probe.checked;
+        if (auto why=check(p,it,probe.scratch,batch))
+            probe.rejected.add(why,it.copy[1]&1023,it.copy[3]&ss_copies::mask,batch);
+        else ++probe.eligible;
+    }
+    bool reuse(const Prepared& p,const Item& it,bool resident) {
+        unsigned batch=0;
+        auto& next=store->scratch;
+        const unsigned x=it.copy[1]&1023;
+        if (auto why=check(p,it,next,batch)) {
+            rejected.add(why,x,it.copy[3]&ss_copies::mask,batch);
+            if (!strcmp(why,"duplicada")) ++duplicates;
+            else ++unknown;
             return false;
         }
         auto& slot=store->tile[x/32];
-        auto& next=store->scratch;
-        next.used=next.count=0;
-        if (!next.add(key) || !next.add(it.copy[9]) || !next.add(it.copyPixFmt)) return false;
-        for (auto* d=first;d!=&it;++d) {
-            if (auto why=batchFailure(next,p,*d,int(x),d==first)) {
-                rejected.add(why,x,key,unsigned(d-first)+1);
-                ++unknown;
-                return false;
-            }
-        }
         ++eligible;
         bool hit=resident && slot.epoch && slot.epoch+1==epoch && next.same(slot.key);
         if (hit) ++hits;
@@ -281,6 +331,7 @@ struct Cache {
                  mode(),frames,matched,eligible,hits,duplicates,unknown,avoided,cost/(1e6*frames),
                  matched ? bindTime/(1e6*matched) : 0.,matched ? invalidTime/(1e6*matched) : 0.);
         rejected.flush();
+        probe.finish();
         frames=matched=eligible=hits=duplicates=unknown=avoided=0;
         cost=bindTime=invalidTime=0;
     }

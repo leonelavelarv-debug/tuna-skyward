@@ -841,11 +841,12 @@ GX_TEX_EDITS = {
                              ((it.copyPixFmt&7)==3 ? ss_render::Depth : ss_render::Color);
             const auto action=ssPlan.at(ssOrdinal++);
             bool cached=false,noInvalidate=false;
-            if (action==ss_copies::Write && ssMenu.active && ss_menu::Cache::tile(it)) {
+            if (action==ss_copies::Write && (ssMenu.active || ssMenu.probe.active) && ss_menu::Cache::tile(it)) {
                 const auto begin=port_host_time_ns();
                 const u32 addr=(it.copy[3]&ss_copies::mask)<<5;
                 if (!isKeptEfbCopy(addr)) {
-                    if (ssMenu.active&2) {
+                    if (ssMenu.probe.active) ssMenu.observe(*this->cur,it);
+                    else if (ssMenu.active&2) {
                         auto found=copies.find(copyKey(copySlot,addr));
                         const bool live=found!=copies.end() && found->second.tex &&
                             found->second.w==32 && found->second.h==32 &&
