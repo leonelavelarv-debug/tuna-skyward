@@ -510,7 +510,22 @@ inline unsigned rowMode() {
     }();
     return mode;
 }
+// Una causa por intento fallido. Un grupo válido puede terminar ante una
+// dependencia, por lo que lecturas/cruces también se cuentan por separado.
+struct RowPlanStats {
+    unsigned starts=0, noDraw=0, mixed=0, rescued=0, bits=0;
+    unsigned format=0, marker=0, draw=0, vr=0, logic=0, read=0, overlap=0;
+    unsigned tile=0, action=0, kept=0, duplicate=0, shortRun=0;
+    void log() const {
+        port_log("[ss-fila-plan] intentos=%u sin_previo=%u mixtos=%u recuperados=%u bits=%u "
+                 "formato=%u marca=%u dibujo=%u vr=%u logica=%u lectura=%u cruce=%u "
+                 "otra_copia=%u accion=%u protegida=%u repetida=%u corta=%u",
+                 starts,noDraw,mixed,rescued,bits,format,marker,draw,vr,logic,read,
+                 overlap,tile,action,kept,duplicate,shortRun);
+    }
+};
 struct RowStats {
+    RowPlanStats plan{};
     unsigned frames=0, eligible=0, groups=0, copies=0, issued=0, clears=0;
     unsigned reads=0, overlaps=0;
     bool alternate=false;
@@ -520,6 +535,8 @@ struct RowStats {
         if (rowMode())
             port_log("[ss-fila] modo=%u ruta=%u n=%u aptos=%u grupos=%u copias=%u emitidas=%u borrados=%u lecturas=%u cruces=%u",
                      rowMode(),unsigned(active()),frames,eligible,groups,copies,issued,clears,reads,overlaps);
+        if (rowMode() && active() && eligible) plan.log();
+        plan={};
         if (rowMode()==2 && eligible) alternate=!alternate;
         frames=eligible=groups=copies=issued=clears=reads=overlaps=0;
     }
@@ -567,30 +584,55 @@ struct Row {
         begin=end=start;
         count=0;
         unsigned draws=0,accepted=0;
-        const auto pf=items[start].copyPixFmt;
+        auto& stat=rowStats.plan;
+        ++stat.starts;
+        unsigned* stop=&stat.shortRun;
+        const auto bp=items[start].copyPixFmt;
+        unsigned changed=0,acceptedBits=0;
+        bool rescued=false;
         for (size_t i=start;i<items.size() && i-start<capacity && count<12;++i) {
             const auto& it=items[i];
-            if (it.copyPixFmt!=pf) break;
+            if (it.type==IT_MARKER) { stop=&stat.marker; break; }
+            // copyPixFmt guarda TODO BP 0x43. Al reinterpretar el EFB y al
+            // copiar, el renderer usa solo los tres bits de formato. Los
+            // dibujos mantienen su propio estado y el orden relativo.
+            const auto diff=it.copyPixFmt^bp;
+            if (diff&7u) { stop=&stat.format; break; }
+            changed|=diff;
             if (it.type==IT_DRAW) {
-                if (!it.program || !it.idxCount || it.useVr || it.uid>=p.uids.size() ||
-                    p.uids[it.uid].logicOr8 || !independent(it)) break;
+                if (!it.program || !it.idxCount || it.uid>=p.uids.size()) { stop=&stat.draw; break; }
+                if (it.useVr) { stop=&stat.vr; break; }
+                if (p.uids[it.uid].logicOr8) { stop=&stat.logic; break; }
+                const unsigned reads=rowStats.reads;
+                if (!independent(it)) {
+                    stop=rowStats.reads!=reads ? &stat.read : &stat.overlap;
+                    break;
+                }
                 order[draws++]=&it;
                 continue;
             }
-            if (!Cache::tile(it) || actions.at(ordinal+count)!=ss_copies::Write ||
-                isKeptEfbCopy((it.copy[3]&ss_copies::mask)<<5)) break;
+            if (!Cache::tile(it)) { stop=&stat.tile; break; }
+            if (actions.at(ordinal+count)!=ss_copies::Write) { stop=&stat.action; break; }
+            if (isKeptEfbCopy((it.copy[3]&ss_copies::mask)<<5)) { stop=&stat.kept; break; }
             bool duplicate=false;
             for (unsigned j=0;j<count;++j) {
                 const auto* c=pending[j]->copy;
                 if ((c[1]&1023)==(it.copy[1]&1023) ||
                     (c[3]&ss_copies::mask)==(it.copy[3]&ss_copies::mask)) duplicate=true;
             }
-            if (duplicate) break;
+            if (duplicate) { stop=&stat.duplicate; break; }
+            // La comparación anterior se habría detenido antes de tener
+            // dos destinos con al menos un dibujo intermedio.
+            if (changed && (count<2 || !accepted)) rescued=true;
             pending[count++]=&it;
             accepted=draws;
+            acceptedBits=changed;
         }
         // Los dibujos tras la última copia aceptada conservan su posición.
-        if (count<2 || !accepted) return;
+        if (count<2 || !accepted) { ++*stop; return; }
+        stat.mixed+=unsigned(acceptedBits!=0);
+        stat.rescued+=unsigned(rescued);
+        stat.bits|=acceptedBits;
         for (unsigned j=0;j<count;++j) order[accepted+j]=pending[j];
         end=start+accepted+count;
         ++rowStats.groups;

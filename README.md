@@ -172,6 +172,10 @@ En la fila y=456 se terminan los dibujos independientes antes de copiar sus regi
 
 En `[ss-fila]`, `ruta=0` indica el orden normal y `ruta=1` permite la agrupación. `aptos` cuenta cuadros con el patrón, `grupos` las secuencias agrupadas y `copias` sus regiones. `emitidas` excluye los aciertos de la caché. `borrados` cuenta solicitudes conservadas, `lecturas` y `cruces` indican límites de agrupación. Los conteos no equivalen a cambios de framebuffer evitados.
 
+El plan compara solo los tres bits de formato de BP 0x43, igual que la conversión del EFB. Cada dibujo conserva el registro original. Se mantienen los límites por lecturas de destinos pendientes, solapamiento, borrados y cambios de formato. La sesión del 16 de diciembre a las 22:41 tuvo 2760 cuadros aptos en la ruta activa sin formar grupos. Ese registro no identificaba qué condición lo impedía.
+
+Con `ruta=1` y cuadros aptos, `[ss-fila-plan]` detalla el resultado por bloque. `intentos` cuenta inicios de grupo y `sin_previo` las copias sin dibujo inmediatamente anterior que no iniciaron un intento. `mixtos` cuenta grupos con diferencias en los bits superiores y `bits` muestra la máscara decimal acumulada. De esos grupos, `recuperados` cuenta los que habrían quedado sin agrupar desde el mismo punto con la comparación anterior. Cada intento fallido registra una causa, desde `formato` hasta `corta`. Su suma más `grupos` debe coincidir con `intentos`. Si `grupos=0`, no atribuyas las diferencias de rendimiento a la agrupación.
+
 Tras reiniciar, mantén una zona fija unos 30 segundos y repite el mismo recorrido con giros durante dos minutos. Vigila ojos, caras, suelo, sombras y transparencias. Cierra con Select + Start y conserva el registro. Compara el render completo y el p95 de bloques similares, con atención a los que tengan pocos aciertos de `[ss-tiles]`. Para volver al orden original pon `TUNA_SS_FILA=0` y reinicia.
 
 ### Recuadro en la pantalla de título

@@ -197,6 +197,39 @@ void main(){c=texture(tex,vec2(.5));})";
             auto plan=[&]() { row.plan(p,1,0,actions); return row.end; };
             assert(plan()==24 && row.count==12);
             for (unsigned j=0;j<12;++j) assert(row.order[11+j]==&p.items[2*j+1]);
+            auto& log=ss_menu::rowStats.plan;
+            log={};
+            // Simular cambios de BP 0x43 que no cambian el formato EFB.
+            // Un dibujo y una copia pueden tener otros bits superiores.
+            for (unsigned bit=3;bit<24;++bit) {
+                p.items[2].copyPixFmt=1u<<bit;
+                assert(plan()==24 && row.count==12);
+                p.items[2].copyPixFmt=0;
+                p.items[3].copyPixFmt=1u<<bit;
+                assert(plan()==24 && row.count==12);
+                p.items[3].copyPixFmt=0;
+            }
+            assert(log.starts==42 && log.rescued==42 && log.mixed==42 && log.bits==0xfffff8);
+            log={};
+            p.items[4].copyPixFmt=64;
+            assert(plan()==24 && log.mixed==1 && !log.rescued);
+            p.items[4].copyPixFmt=0;
+            for (unsigned pf=1;pf<=7;++pf) {
+                p.items[2].copyPixFmt=0x40|pf;
+                assert(plan()==1);
+                p.items[2].copyPixFmt=0;
+                p.items[3].copyPixFmt=0x40|pf;
+                assert(plan()==1);
+                p.items[3].copyPixFmt=0;
+            }
+            assert(log.format==14);
+            log={};
+            // Volver a usar las pruebas de píxeles, profundidad y lecturas
+            // con registros distintos, tanto en el control como en la fila.
+            for (unsigned j=0;j<13;++j) {
+                p.items[j*2].copyPixFmt=0x40;
+                p.items[j*2+1].copyPixFmt=(j&1)?0x80:0;
+            }
             auto orig=p.items[2];
             p.items[2].tex[0]=0xc0000064; // lee el primer destino
             assert(plan()==1);
@@ -220,6 +253,8 @@ void main(){c=texture(tex,vec2(.5));})";
             p.items[3].copy[3]=100;
             assert(plan()==1);
             p.items[3].copy[3]=101;
+            assert(log.read==1 && log.overlap==2 && log.format==1 && log.marker==1);
+            assert(log.action==1 && log.duplicate==1 && log.starts==8);
             // Repetir con los destinos calientes y una textura modificada.
             // Comprobar todos los colores y los borrados de profundidad.
             auto& rs=ss_menu::rowStats;
@@ -233,6 +268,8 @@ void main(){c=texture(tex,vec2(.5));})";
                     if (!pass) upload(red);
                     run(0,red);
                     assert(rs.groups==(active ? pass+1 : 0));
+                    assert(rs.plan.rescued==rs.groups && rs.plan.mixed==rs.groups);
+                    assert(rs.plan.bits==(active ? 0xc0u : 0u));
                     assert(rs.issued==(active ? 12+pass : 0));
                     assert(rs.clears==(active ? 12*(pass+1) : 0));
                     for (unsigned j=0;j<12;++j) {
@@ -250,6 +287,7 @@ void main(){c=texture(tex,vec2(.5));})";
                     assert(glGetError()==GL_NO_ERROR);
                 }
                 while (rs.frames) rs.finish();
+                assert(!rs.plan.starts && !rs.plan.rescued && !rs.plan.bits);
                 bool prev=rs.active();
                 for (unsigned i=0;i<120;++i) rs.finish();
                 assert(rs.active()==prev);
@@ -276,7 +314,7 @@ void main(){c=texture(tex,vec2(.5));})";
             p.items=saved;
             im.ssMenu={};
             rs={};
-            puts("OK fila con dependencias, borrados, caché y alternancia");
+            puts("OK fila con BP 0x43 mixto, dependencias, borrados, caché y alternancia");
         }
         if (ss_menu::pairsEnabled()) {
             im.ssMenu={};

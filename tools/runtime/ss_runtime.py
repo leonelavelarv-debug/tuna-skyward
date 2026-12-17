@@ -826,9 +826,11 @@ GX_TEX_EDITS = {
     if (ssMenu.wide) ++ss_menu::rowStats.eligible;
     const bool ssRows=ssMenu.wide && ss_menu::rowStats.active();
     for (size_t ssIndex=0;ssIndex<items.size();++ssIndex) {
-        if (ssRows && ssIndex>=ssRow.end && items[ssIndex].type==IT_COPY &&
-            ssIndex && items[ssIndex-1].type==IT_DRAW && ss_menu::Cache::tile(items[ssIndex]))
-            ssRow.plan(*this->cur,ssIndex,ssOrdinal,ssPlan);
+        if (ssRows && ssIndex>=ssRow.end && ss_menu::Cache::tile(items[ssIndex])) {
+            if (ssIndex && items[ssIndex-1].type==IT_DRAW)
+                ssRow.plan(*this->cur,ssIndex,ssOrdinal,ssPlan);
+            else ++ss_menu::rowStats.plan.noDraw;
+        }
         const bool ssInRow=ssIndex<ssRow.end;
         const Item& it=ssInRow ? *ssRow.order[ssIndex-ssRow.begin] : items[ssIndex];""",
          "orden de la fila independiente"),
@@ -881,7 +883,7 @@ GX_TEX_EDITS = {
             const bool rowEnd=ssInRow && ssIndex+1==ssRow.end;
             const Item* next=ssInRow && !rowEnd ? ssRow.order[ssIndex+1-ssRow.begin] : &it+1;
             const bool adjacent=!rowEnd && next!=items.data()+items.size() && next->type==IT_COPY &&
-                                next->copyPixFmt==it.copyPixFmt;
+                                (ssInRow || next->copyPixFmt==it.copyPixFmt);
             const bool large=ssFlat && !gTunaDebugView && ss_copies::largePost(it,cur->width,cur->height);
             const bool direct=!cached && action==ss_copies::Write &&
                 ((large && ss_copies::stats.postBlit()) || ss_copies::direct(it,ssBatches,cur->width,cur->height));
