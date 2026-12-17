@@ -270,6 +270,20 @@ Solo se conserva una malla compactada por lote con el mismo propietario de índi
 
 Comprueba `[ss-vbo-inicio] modo=2`. Mantén la misma cámara unos 80 s y repite giros y desplazamientos otros 160 s. Revisa suelo, personajes y sombras al cambiar de zona. Si hay defectos, vuelve a `TUNA_SS_VBO=0` y reinicia. En `[ss-vbo]`, `ruta` indica lo solicitado y `prueba` cuántos cuadros usaron esa configuración, incluido cualquier retorno a la subida completa. `parciales` cuenta mapeos completados y `aciertos` cuenta mallas conservadas. Las cifras de KiB, tiempos, lotes e índices son medias por ejecución. `ahorro_KiB` mide escrituras evitadas por el código, el driver podría realizar otras transferencias. Compara `subida_ms`, `render_ms`, FPS y p95 de `[ss-presenta]` con carga semejante. La preparación puede ir adelantada al cambiar de ventana. El mapeo podría costar más que la subida original.
 
+### Limitar las conversiones de formato a la región usada
+
+En la sesión del 17 de diciembre a las 12:23, VBO redujo la subida de 7.40 a 5.15 ms en 27 pares de ventanas con lotes, índices y tamaño de vértices comparables (±5 %). Los FPS nuevos pasaron de 9.20 a 9.23. Para la siguiente medición conserva `TUNA_SS_VBO=1` si no has visto defectos de geometría.
+
+La prueba REGION conserva las dimensiones del EFB y los destinos de cada copia. Con FETCH validado en vista plana a 640 × 528, examina los pasos RGB8 → RGBA6 → RGB8 dentro del cuadro. Considera los límites de dibujo, la región de cada copia y los borrados. Añade dos píxeles de margen. Solo limita las dos conversiones si la región ocupa como máximo la mitad del EFB. Al volver a RGB8 restaura el alfa a 255 con una escritura enmascarada. Las secuencias largas, incompletas, con marcadores o formatos intermedios desconocidos mantienen la conversión completa.
+
+- `TUNA_SS_REGION=0` mantiene la ruta habitual y es el valor predeterminado.
+- `TUNA_SS_REGION=1` permite las conversiones parciales en los casos admitidos.
+- `TUNA_SS_REGION=2` compara ambas rutas en ventanas de unos 10 s con orden 0, 1, 1, 0. La secuencia avanza cuando existe al menos un par apto. VBO, Z2, REGISTRO, POSTFX, PRESENTA, FETCH, FILA y POST no deben estar en modo 2 a la vez que REGION.
+
+Para medir conserva FETCH=1, PRESENTA=1, VBO=1, FILA=1, MENU=3 y TILES=1. Deja POST, LOTES, Z2, POSTFX y REGISTRO en 0. Comprueba `[ss-region-inicio] modo=2`. Mantén una zona fija 80 s y repite los mismos giros y desplazamientos durante 160 s. Revisa brillo, desenfoque, sombras, transiciones y bordes de pantalla. Si ves defectos vuelve a `TUNA_SS_REGION=0` y reinicia.
+
+En `[ss-region]`, `cambios` cuenta las conversiones, `pares` los ciclos aptos y `recortes` los ciclos optimizados. `pixeles` es el área de conversión evitada por cuadro, sin descontar el trabajo de restaurar el alfa. Los lotes, índices y tiempo de render son medias por cuadro. Compara los FPS y el p95 de `[ss-presenta]` en ventanas con carga y pares por cuadro similares. La restauración del alfa puede anular parte del ahorro. Una ventana con cero pares no permite evaluar el cambio.
+
 ### Caché de programas GLES
 
 Al abrir una caché válida y con permiso de escritura, `[ss-shaders] modo=anexar` indica que solo se guardarán programas nuevos. Las entradas truncadas u obsoletas provocan la reconstrucción con los programas aceptados por el controlador. El compilador publica el programa antes de escribir en disco. La ruta de compilación síncrona todavía puede tardar al encontrar un shader nuevo.

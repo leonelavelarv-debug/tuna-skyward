@@ -81,6 +81,7 @@ void main(){c=texture(tex,vec2(.5));})";
         c.copy[8]=0x600000;
         p.items.push_back(c);
     }
+    #include "region_cases.inc"
     im.ssMenu={};
     auto run=[&](unsigned hits,unsigned char expected) {
         auto before=im.ssMenu.hits;

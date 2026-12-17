@@ -339,6 +339,13 @@ GX_ALPHA_EDITS = (
         totals.render+=ssElapsed;
         totals.draws+=ss_render::profile.draws-ssFirstDraw;
     }
+    if (regionTest.mode) {
+        auto& c=regionTest.counts;
+        ++c.frames;
+        c.render+=ssElapsed;
+        c.batches+=ss_render::profile.draws-ssFirstDraw;
+        c.indices+=this->cur->indices.size();
+    }
     ss_vbo::trial.note(this->cur->ssVbo,ssElapsed,ss_render::profile.draws-ssFirstDraw,
                        this->cur->indices.size());
     if (ss_z2::trial.mode) {
@@ -522,7 +529,7 @@ void main() {
      "        sTunaSSReinterpretH = t.height;\n"
      "    }\n"
      "}\n\n"
-     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6, bool flat=true) {\n"
+     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6, bool flat=true, const ss_region::Box* region=nullptr) {\n"
      "    if (!sTunaSSReinterpretProg) return;\n"
      "    const bool direct=ss_efb::fetch.select(flat);\n"
      "    if (!direct) TunaSSPrepareScratch(t);\n"
@@ -564,8 +571,25 @@ void main() {
         glBindSampler(0,0);
     }
 """
-     "    glBindVertexArray(vao);\n"
-     "    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);\n"
+     """    const bool clip=direct && region && region->valid();
+    if (clip) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(region->left,t.height-region->bottom,region->width(),region->height());
+    }
+    glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (clip) {
+        glDisable(GL_SCISSOR_TEST);
+        if (!to6) {
+            // El ciclo conserva los 24 bits RGB fuera de la región. La
+            // conversión completa también deja el alfa físico en 255.
+            constexpr GLfloat white[4]={1,1,1,1};
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_TRUE);
+            glClearBufferfv(GL_COLOR,0,white);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        }
+    }
+"""
      "    if (stencil) glEnable(GL_STENCIL_TEST);\n"
      "    if (sTunaSSReinterprets++ < 4) port_log(\"tuna-skyward: EFB reinterpretado a %s\", to6 ? \"RGBA6\" : \"RGB8\");\n"
      "}\n\n"
@@ -578,7 +602,22 @@ void main() {
      "            if (pf <= 1) {\n"
      "                if (sTunaSSEfbPf >= 0 && sTunaSSEfbPf <= 1 && pf != sTunaSSEfbPf) {\n"
      "                    const auto ssFmtStart = port_host_time_ns();\n"
-     "                    TunaSSReinterpretEfb(efb, copyVao, pf == 1, ssFlat && !gTunaDebugView);\n"
+     """                    if (regionTest.mode) ++regionTest.counts.changes;
+                    if (pf==1 && ssCanClip && !ssInRow) {
+                        auto bounds=ss_region::bounds(items,ssIndex,IT_DRAW,IT_COPY,GL_TRIANGLES);
+                        if (bounds.valid()) {
+                            ++regionTest.counts.pairs;
+                            if (regionTest.active()) {
+                                ssRegion=bounds;
+                                ++regionTest.counts.clipped;
+                                regionTest.counts.saved+=2u*(640*528-bounds.width()*bounds.height());
+                            }
+                        }
+                    }
+                    TunaSSReinterpretEfb(efb,copyVao,pf==1,ssFlat && !gTunaDebugView,
+                                         ssRegion.valid() ? &ssRegion : nullptr);
+                    if (!pf) ssRegion={};
+"""
      "                    ss_render::profile.add(ss_render::Repack,ssFmtStart);\n"
      "                    glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);\n"
      "                    lastProgram = ~0u;\n"
@@ -961,7 +1000,12 @@ GX_TEX_EDITS = {
         glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);""", "restaurar ambas fuentes"),
         ("    if (clear) {", "    if (clear && !ssLateClear) {", "aplazar borrado de la fila"),
         ("    for (const Item& it : items) {",
-         """    ss_menu::Row ssRow;
+         """    auto& regionTest=ss_region::trial;
+    ss_region::Box ssRegion;
+    const bool ssCanClip=regionTest.mode && ssFlat && !gTunaDebugView &&
+                         efb.width==640 && efb.height==528 && ss_efb::fetch.enabled() &&
+                         (ss_efb::mode()&1) && sTunaSSReinterpretProg;
+    ss_menu::Row ssRow;
     if (ssMenu.wide) ++ss_menu::rowStats.eligible;
     const bool ssRows=ssMenu.wide && ss_menu::rowStats.active();
     for (size_t ssIndex=0;ssIndex<items.size();++ssIndex) {
@@ -1137,7 +1181,7 @@ GX_TEX_EDITS = {
             if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
             if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo_gles.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo_gles.h"\n#include "ss_region.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -1169,7 +1213,7 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"'),
         ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
         sShaderCache = cache + "/shaders-vstex-registro.bin";
     gpu::setShaderCachePath(sShaderCache.c_str());'''),
@@ -1178,6 +1222,9 @@ void ssWaitPrepared() {
     const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
     if (getenv("TUNA_SS_REGISTRO"))
         port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
+    auto& ssRegion=ss_region::trial;
+    ssRegion.start(getenv("TUNA_SS_REGION"));
+    if (getenv("TUNA_SS_REGION")) port_log("[ss-region-inicio] modo=%u",ssRegion.mode);
     auto& ssVbo=ss_vbo::trial;
     ssVbo.start(getenv("TUNA_SS_VBO"));
     if (getenv("TUNA_SS_VBO")) port_log("[ss-vbo-inicio] modo=%u",ssVbo.mode);
@@ -1207,8 +1254,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1248,6 +1295,14 @@ void ssWaitPrepared() {
                          (unsigned long long)v.hits,v.bytes/1024.0/n,v.saved/1024.0/n,
                          v.ns/1e6/n,v.render/1e6/n,v.draws/n,v.indices/n);
                 ssVbo.next();
+            }
+            if (ssRegion.mode) {
+                const auto& c=ssRegion.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-region] modo=%u ruta=%u paso=%u cuadros=%u cambios=%u pares=%u recortes=%u pixeles=%.0f render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssRegion.mode,unsigned(ssRegion.active()),ssRegion.step,c.frames,
+                         c.changes,c.pairs,c.clipped,c.saved/n,c.render/1e6/n,c.batches/n,c.indices/n);
+                ssRegion.next();
             }
             statWaits = wt;'''),
     ),
@@ -1306,7 +1361,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
