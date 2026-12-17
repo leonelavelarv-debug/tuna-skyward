@@ -195,6 +195,7 @@ static void shaderCacheCases() {
     puts("OK shaders GLES, anexado y recuperación tras cabecera parcial");
 }
 
+#include "vbo_cases.inc"
 int main() {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     assert(eglInitialize(d, nullptr, nullptr));
@@ -252,6 +253,7 @@ int main() {
     copies();
     renderCases();
     shaderCacheCases();
+    vboCases();
     assert(glGetError() == GL_NO_ERROR);
     puts("OK EFB color, alfa, Z, stencil y reserva");
     if (std::getenv("SS_BENCH")) benchmark();

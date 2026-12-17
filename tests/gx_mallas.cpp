@@ -123,6 +123,26 @@ int main() {
         assert(a.frame->draws==b.frame->draws && a.frame->draws==270);
         assert(b.frame->verts.size() < a.frame->verts.size());
         assert(b.frame->cmds.size() < a.frame->cmds.size());
+        // El constructor debe identificar el propietario de cada malla
+        // incluso si el lote anterior usa otro formato o se separa por un salto.
+        {
+            r->frame->clear();
+            r->snapshot();
+            r->replayDraws(e);
+            r->frame->verts.push_back(0);
+            r->replayDraws(e);
+            Prepared split{};
+            Builder builder{};
+            builder.build(std::make_shared<Frame>(*r->frame),split);
+            assert(split.items.size()==2 && split.frame->ssIndices.size()==2);
+            for (unsigned i=0;i<2;++i) {
+                const auto& d=split.items[i];
+                assert(d.draws==1 && d.ssMesh==i+1);
+                assert(split.frame->ssIndices.at(d.ssMesh-1)==e.mesh.indices);
+                assert(d.endWord-d.firstWord==e.words.size());
+                assert(!memcmp(split.frame->verts.data()+d.firstWord,e.words.data(),e.words.size()*4));
+            }
+        }
         std::weak_ptr<const ss_mesh::Indices> held = e.mesh.indices;
         e = DlEntry{};
         r->frame->clear();

@@ -339,6 +339,8 @@ GX_ALPHA_EDITS = (
         totals.render+=ssElapsed;
         totals.draws+=ss_render::profile.draws-ssFirstDraw;
     }
+    ss_vbo::trial.note(this->cur->ssVbo,ssElapsed,ss_render::profile.draws-ssFirstDraw,
+                       this->cur->indices.size());
     if (ss_z2::trial.mode) {
         auto& stats=ss_z2::trial.counts;
         ++stats.frames;
@@ -783,6 +785,21 @@ GX_TEX_EDITS = {
                 }""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
+        ("    struct FrameBuffers {", "    struct FrameBuffers {\n        ss_vbo::Slot ssSlot;", "rangos por VBO"),
+        ("    put(0, GL_ARRAY_BUFFER, f.verts.data(), f.verts.size() * 4);",
+         """    auto& vsample=p.ssVbo;
+    vsample={};
+    vsample.route=ss_vbo::trial.request.load();
+    const auto vstart=vsample.route ? port_host_time_ns() : 0;
+    vsample.bytes=f.verts.size()*4;
+    vsample.packed=vsample.route==2 && fb.ssSlot.upload(p.items,IT_DRAW,f.ssIndices,
+        f.verts.data(),f.verts.size(),fb.buf[0],fb.cap[0],vsample);
+    if (!vsample.packed) {
+        fb.ssSlot.clear();
+        put(0, GL_ARRAY_BUFFER, f.verts.data(), f.verts.size() * 4);
+    }
+    if (vsample.route) vsample.ns=port_host_time_ns()-vstart;""", "subida parcial de las mallas inmutables"),
+        ("(GLintptr)it.firstWord * 4,", "(GLintptr)(this->cur->ssVbo.packed ? it.ssWord : it.firstWord) * 4,", "posición física de los vértices"),
         ("    std::mutex progLock;", "    std::mutex progLock;\n    std::mutex ssCacheWrite;", "candado de caché de shaders"),
         ('''    FILE* in = fopen(sShaderCachePath.c_str(), "rb");''',
          '''    FILE* in = fopen(sShaderCachePath.c_str(), "r+b");
@@ -1073,7 +1090,7 @@ GX_TEX_EDITS = {
                 ++ss_copies::stats.keptState;
                 continue;
             }""", "agrupar copias EFB"),
-        ("    std::vector<u32> indices;", "    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
+        ("    std::vector<u32> indices;", "    ss_vbo::Sample ssVbo;\n    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
         ("    put(2, GL_ELEMENT_ARRAY_BUFFER, p.indices.data(), p.indices.size() * 4);",
          """    static thread_local std::vector<uint16_t> ssShort;
     p.ssSmall=(ss_render::flags()&4) && ss_render::pack(p.indices,ssShort);
@@ -1095,12 +1112,14 @@ GX_TEX_EDITS = {
          """            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
             c += 4;
             const ss_mesh::Indices* ssIdx = nullptr;
+            u32 ssKey = 0;
             if (prim == ss_mesh::triangles) {
                 if (c == end || *c >= f.ssIndices.size()) { c = end; break; }
+                ssKey = *c + 1;
                 ssIdx = f.ssIndices[*c++].get();
                 prim = 0x90;
             }""", "leer índices inmutables"),
-        ("    u32 idxOffset, idxCount;", "    u32 idxOffset, idxCount;\n    u32 ssRecord;", "registro compartido del lote"),
+        ("    u32 idxOffset, idxCount;", "    u32 idxOffset, idxCount;\n    u32 ssRecord, ssMesh, ssWord;", "registro compartido del lote"),
         ("                    it.firstOrdinal = ordinal;", "                    it.firstOrdinal = ordinal;\n                    it.ssRecord = lastDrawRec;", "lote separado del mismo estado"),
         ("                it.firstOrdinal = firstOrdinal;", "                it.firstOrdinal = firstOrdinal;\n                it.ssRecord = rec;", "primer registro del lote"),
         ("        glUniform1ui(ordinalLoc, it.firstOrdinal);",
@@ -1109,14 +1128,16 @@ GX_TEX_EDITS = {
             ssArgument=ss_record::window.uniform(it.firstOrdinal,it.ssRecord,it.idxCount,ssUniform);
         glUniform1ui(ordinalLoc, ssArgument);""", "registro directo del lote"),
         ("                appendIndices(kind, ordinal - b->firstOrdinal, count);",
-         """                if (b->ssRecord!=lastDrawRec) b->ssRecord=ss_record::mixed;
+         """                if (!b->draws) b->ssMesh=ssKey;
+                if (b->ssRecord!=lastDrawRec) b->ssRecord=ss_record::mixed;
                 if (ssIdx) ss_mesh::append(indices, ordinal - b->firstOrdinal, *ssIdx);
                 else appendIndices(kind, ordinal - b->firstOrdinal, count);""", "malla del mismo estado"),
         ("            appendIndices(kind, firstOrdinal - b->firstOrdinal, count);",
-         """            if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
+         """            if (!b->draws) b->ssMesh=ssKey;
+            if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
             if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo_gles.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -1148,7 +1169,7 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"'),
         ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
         sShaderCache = cache + "/shaders-vstex-registro.bin";
     gpu::setShaderCachePath(sShaderCache.c_str());'''),
@@ -1157,6 +1178,9 @@ void ssWaitPrepared() {
     const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
     if (getenv("TUNA_SS_REGISTRO"))
         port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
+    auto& ssVbo=ss_vbo::trial;
+    ssVbo.start(getenv("TUNA_SS_VBO"));
+    if (getenv("TUNA_SS_VBO")) port_log("[ss-vbo-inicio] modo=%u",ssVbo.mode);
     auto& ssZ2=ss_z2::trial;
     ssZ2.start(getenv("TUNA_SS_Z2"));
     if (getenv("TUNA_SS_Z2")) port_log("[ss-z2-inicio] modo=%u",ssZ2.mode);
@@ -1183,8 +1207,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1215,6 +1239,15 @@ void ssWaitPrepared() {
                          ssZ2.mode,unsigned(ssZ2.active()),ssZ2.step,c.frames,c.matched,c.hits,c.groups,
                          c.draws/n,c.renderNs/1e6/n);
                 ssZ2.next();
+            }
+            if (ssVbo.mode) {
+                const auto& v=ssVbo;
+                const double n=v.frames ? v.frames : 1;
+                port_log("[ss-vbo] modo=%u ruta=%u paso=%u cuadros=%u prueba=%u parciales=%u aciertos=%llu total_KiB=%.2f ahorro_KiB=%.2f subida_ms=%.3f render_ms=%.3f lotes=%.1f indices=%.1f",
+                         v.mode,unsigned(v.request.load()==2),v.step,v.frames,v.fast,v.packed,
+                         (unsigned long long)v.hits,v.bytes/1024.0/n,v.saved/1024.0/n,
+                         v.ns/1e6/n,v.render/1e6/n,v.draws/n,v.indices/n);
+                ssVbo.next();
             }
             statWaits = wt;'''),
     ),
@@ -1273,7 +1306,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
