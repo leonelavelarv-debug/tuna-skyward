@@ -182,6 +182,22 @@ En `[ss-fila-geo]`, `separados` cuenta dibujos en los que la geometría demostr�
 
 Tras reiniciar, mantén una zona fija unos 30 segundos y repite el mismo recorrido con giros durante dos minutos. Vigila ojos, caras, suelo, sombras y transparencias. Cierra con Select + Start y conserva el registro. Compara el render completo y el p95 de bloques similares, con atención a los que tengan pocos aciertos de `[ss-tiles]`. Para volver al orden original pon `TUNA_SS_FILA=0` y reinicia.
 
+### Conversión RGB8 y RGBA6 en el mismo framebuffer
+
+En la RG35XX H, FILA 3 formó 2020 grupos en 1920 cuadros activos. En los bloques con pocos aciertos de caché, el tiempo de las copias de color bajó unos 9.85 ms por cuadro, mientras el de las conversiones subió 8.47 ms. El hilo puede esperar trabajo de la GPU en distintas llamadas. El ahorro neto observado de 0.70 ms es pequeño y la carga varió entre bloques.
+
+Para probar la conversión sin intercambiar texturas, deja `TUNA_SS_EFB=3`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0`, `TUNA_SS_MENU=3`, `TUNA_SS_LOTES=0` y `TUNA_SS_TILES=1`. Fijar FILA evita alternar dos pruebas a la vez. Reinicia después de cambiar `env.txt`.
+
+| TUNA_SS_FETCH | Comportamiento |
+|---|---|
+| 0 | Predeterminado. Conserva la conversión con textura auxiliar. |
+| 1 | Convierte en el mismo destino cuando pasa la prueba de inicio. |
+| 2 | Empieza con el método anterior. Alterna cada bloque de 120 cuadros con conversiones aptas si la prueba tuvo éxito. |
+
+Se requiere el bit 1 de EFB (valores 1 o 3) y vista plana sin capturas ni depuración. Se comprueban por nombre exacto las variantes coherentes de color [EXT](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_shader_framebuffer_fetch.txt) y [ARM](https://registry.khronos.org/OpenGL/extensions/ARM/ARM_shader_framebuffer_fetch.txt). La prueba de arranque convierte una superficie RGBA8 de 16 × 16 en ambos sentidos y comprueba los bytes. Las dos lecturas de 1 KiB por variante se hacen durante la inicialización. Si la extensión no está disponible o el programa falla, se conserva el método anterior.
+
+En `[ss-fetch-inicio]`, `prueba=1` identifica una variante validada. Si aparece `api=ninguna`, no hay comparación válida. En `[ss-fetch]`, `ruta=0` es el control y `ruta=1` la lectura en el mismo destino. `aptas` y `directas` cuentan conversiones, no cuadros. Repite giros y movimiento en la misma zona dos minutos y comprueba brillo, colores, profundidad de campo y sombras. Compara bloques de carga similar, el tiempo de render completo, el p95 y los FPS renderizados. Si aparecen defectos, fija `TUNA_SS_FETCH=0` y reinicia.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

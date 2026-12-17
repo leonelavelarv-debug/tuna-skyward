@@ -424,11 +424,24 @@ GX_ALPHA_EDITS = (
      "static const char* kTunaSSReinterpretFs = R\"(#version 320 es\n"
      "precision highp float;\n"
      "precision highp int;  // 24 bits por píxel: mediump (16 bits en la Mali) no alcanza\n"
-     "uniform highp sampler2D s_src;\n"
-     "uniform int u_to6;\n"
-     "out vec4 o;\n"
-     "void main() {\n"
-     "    vec4 c = texelFetch(s_src, ivec2(gl_FragCoord.xy), 0);\n"
+     """uniform int u_to6;
+#ifdef SS_EXT
+layout(location=0) inout highp vec4 o;
+#else
+layout(location=0) out highp vec4 o;
+#ifndef SS_ARM
+uniform highp sampler2D s_src;
+#endif
+#endif
+void main() {
+#ifdef SS_EXT
+    vec4 c = o;
+#elif defined(SS_ARM)
+    vec4 c = gl_LastFragColorARM;
+#else
+    vec4 c = texelFetch(s_src, ivec2(gl_FragCoord.xy), 0);
+#endif
+"""
      "    if (u_to6 != 0) {\n"
      "        uvec3 b = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));\n"
      "        uint v = (b.r << 16) | (b.g << 8) | b.b;\n"
@@ -456,6 +469,11 @@ GX_ALPHA_EDITS = (
      "        if (sTunaSSReinterpretProg) sTunaSSReinterpretTo6 = glGetUniformLocation(sTunaSSReinterpretProg, \"u_to6\");\n"
      "        port_log(\"tuna-skyward: reinterpretación del EFB RGB8 <-> RGBA6 %s\", sTunaSSReinterpretProg ? \"lista\" : \"NO disponible\");\n"
      "    }\n", "programa de reinterpretación"),
+    ("    glGenVertexArrays(1, &copyVao);",
+     """    glGenVertexArrays(1, &copyVao);
+    if (sTunaSSReinterpretProg)
+        ss_efb::fetch.init(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);""",
+     "comprobar lectura del framebuffer al arrancar"),
     ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
      "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
      "// se leen de otra forma. El shader de arriba lee el color anterior y escribe el nuevo.\n"
@@ -482,11 +500,15 @@ GX_ALPHA_EDITS = (
      "        sTunaSSReinterpretH = t.height;\n"
      "    }\n"
      "}\n\n"
-     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6) {\n"
+     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6, bool flat=true) {\n"
      "    if (!sTunaSSReinterpretProg) return;\n"
-     "    TunaSSPrepareScratch(t);\n"
+     "    const bool direct=ss_efb::fetch.select(flat);\n"
+     "    if (!direct) TunaSSPrepareScratch(t);\n"
      "    glDisable(GL_SCISSOR_TEST);\n"
-     """    if (ss_efb::mode() & 1) {
+     """    if (direct) {
+        // El fragmento lee su propio píxel. Mantener intacto el destino.
+        glBindFramebuffer(GL_FRAMEBUFFER,t.fbo);
+    } else if (ss_efb::mode() & 1) {
         // El nombre del FBO identifica el EFB entre cuadros. Solo cambia el color,
         // sin tocar profundidad ni stencil. El shader cubre todo el nuevo destino.
         glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
@@ -509,11 +531,17 @@ GX_ALPHA_EDITS = (
      "    const GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);\n"
      "    glDisable(GL_STENCIL_TEST);\n"
      "    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);\n"
-     "    glUseProgram(sTunaSSReinterpretProg);\n"
-     "    glUniform1i(sTunaSSReinterpretTo6, to6 ? 1 : 0);\n"
-     "    glActiveTexture(GL_TEXTURE0);\n"
-     "    glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);\n"
-     "    glBindSampler(0, 0);\n"
+     """    if (direct) {
+        glUseProgram(ss_efb::fetch.program);
+        glUniform1i(ss_efb::fetch.to6,to6 ? 1 : 0);
+    } else {
+        glUseProgram(sTunaSSReinterpretProg);
+        glUniform1i(sTunaSSReinterpretTo6,to6 ? 1 : 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,sTunaSSReinterpretTex);
+        glBindSampler(0,0);
+    }
+"""
      "    glBindVertexArray(vao);\n"
      "    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);\n"
      "    if (stencil) glEnable(GL_STENCIL_TEST);\n"
@@ -528,7 +556,7 @@ GX_ALPHA_EDITS = (
      "            if (pf <= 1) {\n"
      "                if (sTunaSSEfbPf >= 0 && sTunaSSEfbPf <= 1 && pf != sTunaSSEfbPf) {\n"
      "                    const auto ssFmtStart = port_host_time_ns();\n"
-     "                    TunaSSReinterpretEfb(efb, copyVao, pf == 1);\n"
+     "                    TunaSSReinterpretEfb(efb, copyVao, pf == 1, ssFlat && !gTunaDebugView);\n"
      "                    ss_render::profile.add(ss_render::Repack,ssFmtStart);\n"
      "                    glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);\n"
      "                    lastProgram = ~0u;\n"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Con Mesa en WSL/Linux: probar el shader real sobre píxeles de profundidad conocidos.
 set -euo pipefail
-export TUNA_SS_FILA=0
+export TUNA_SS_FILA=0 TUNA_SS_FETCH=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
 GX="${1:-$WS/runtime-skyward-soup01/tuna_gx}"
@@ -49,6 +49,22 @@ for lotes in 0 7; do
     TUNA_DEBUG=0 TUNA_SS_POST=1 TUNA_SS_PARES=1 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
       EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
+
+# Conversión RGB8/RGBA6 con validación del controlador y control sin EFB 1.
+for prueba in 1:3 2:3 2:0; do
+    TUNA_DEBUG=0 TUNA_SS_FETCH="${prueba%:*}" TUNA_SS_EFB="${prueba#*:}" TUNA_SS_FILA=1 \
+      TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_POST=0 TUNA_SS_PARES=0 \
+      TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+done
+
+# En Mesa se puede ocultar la variante coherente para verificar el retorno
+# automático aunque siga disponible EXT_shader_framebuffer_fetch_non_coherent.
+if [[ ${SS_TEST_MESA_FALLBACK:-0} = 1 ]]; then
+    env -u SS_REQUIRE_FETCH SS_REQUIRE_FALLBACK=1 MESA_EXTENSION_OVERRIDE=-GL_EXT_shader_framebuffer_fetch \
+      TUNA_DEBUG=0 TUNA_SS_FETCH=2 TUNA_SS_EFB=3 TUNA_SS_FILA=1 TUNA_SS_PARES=0 \
+      TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_POST=0 TUNA_SS_COPIAS=7 \
+      TUNA_SS_RENDER=7 EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+fi
 
 # Comparar los triángulos y el estado de los vértices con el camino original.
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
