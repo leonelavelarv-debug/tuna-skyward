@@ -185,6 +185,95 @@ void main(){c=texture(tex,vec2(.5));})";
             d.cull=1;
             d.cullFace=GL_BACK;
         }
+        if (ss_menu::pairsEnabled()) {
+            im.ssMenu={};
+            while (p.items.size()<30+13) {
+                auto extra=last;
+                extra.copy[3]=500+p.items.size();
+                p.items.push_back(extra);
+            }
+            // El generador usa las posiciones 2 y 12 para el mismo origen.
+            auto& lastDraw=p.items[24];
+            auto& lastCopy=p.items[25];
+            assert(lastCopy.copy[3]==102 && p.items[5].copy[3]==102);
+            auto read=[&](unsigned key,unsigned red) {
+                auto& out=im.copies.at(copyKey(0,key<<5));
+                glBindFramebuffer(GL_FRAMEBUFFER,out.fbo);
+                unsigned char rgba[4]{};
+                glReadPixels(2,2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+                assert(rgba[0]==red && rgba[1]==18 && rgba[2]==37 && glGetError()==GL_NO_ERROR);
+            };
+            auto& stats=im.ssMenu.extra;
+            auto checkHits=[&](unsigned hits) {
+                const unsigned before=stats.pairHits;
+                run(0,193);
+                assert(stats.pairHits-before==hits);
+            };
+            // El destino es válido entre dos escrituras idénticas.
+            checkHits(1);
+            checkHits(2);
+            read(102,193);
+            assert(stats.shared==2 && stats.separate==0);
+            auto other=std::make_shared<TexImage>();
+            frame->textures.push_back(other);
+            glGenTextures(1,&other->glTex);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D,other->glTex);
+            glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,1,1);
+            unsigned char pixel[]={57,18,37,255};
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+            other->glVersion=++other->version;
+            lastDraw.tex[0]=1;
+            checkHits(1);
+            read(102,57);
+            checkHits(0);
+            read(102,57);
+            // Una escritura rechazada no debe dejar una clave válida.
+            lastDraw.sc[2]--;
+            checkHits(0);
+            lastDraw.sc[2]++;
+            lastDraw.tex[0]=0;
+            checkHits(1);
+            read(102,193);
+            // Mismo origen, destinos distintos. Colores independientes.
+            lastCopy.copy[3]=800;
+            lastDraw.tex[0]=1;
+            checkHits(1);
+            checkHits(2);
+            read(102,193);
+            read(800,57);
+            assert(stats.separate==2);
+            // Una tercera escritura al destino, incluso de otra región,
+            // cancela la excepción. Al volver hay que llenar ambas entradas.
+            auto saved=p.items.back();
+            p.items.back().copy[3]=800;
+            checkHits(0);
+            assert(im.ssMenu.pair.first==ss_menu::Pair::none);
+            p.items.back()=saved;
+            checkHits(0);
+            checkHits(2);
+            read(102,193);
+            read(800,57);
+            // Sin prueba de la primera, la segunda nunca usa el cuadro previo.
+            lastCopy.copy[3]=102;
+            im.ssMenu.begin(p,true,640,528,mode);
+            assert(im.ssMenu.pair.shared && !im.ssMenu.reuse(p,lastCopy,true));
+            im.ssMenu.begin(p,true,640,528,mode);
+            assert(!im.ssMenu.reuse(p,p.items[5],true));
+            assert(im.ssMenu.pair.pending);
+            im.ssMenu.begin(p,true,640,528,mode);
+            assert(!im.ssMenu.reuse(p,p.items[5],true));
+            im.ssMenu.frames=119;
+            im.ssMenu.finish();
+            assert(!stats.shared && !stats.separate && !stats.pairHits);
+            glDeleteTextures(1,&other->glTex);
+            other->glTex=0;
+            puts("OK pares, destinos independientes, contenido alternado y tercera escritura");
+            glDeleteBuffers(1,&im.ibo);
+            glDeleteBuffers(1,&im.vbo);
+            glDeleteProgram(prog);
+            return;
+        }
         for (unsigned n:{28u,30u,31u,32u}) {
             im.ssMenu={};
             while (p.items.size()<n+13) {

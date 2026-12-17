@@ -27,6 +27,14 @@ inline bool multiEnabled() {
     return tilesEnabled() && enabled;
 }
 
+inline bool pairsEnabled() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("TUNA_SS_PARES");
+        return !v || (v[0]=='1' && !v[1]);
+    }();
+    return tilesEnabled() && enabled;
+}
+
 // No conservar los recursos del juego ni confiar en hashes de contenido.
 // Comparamos los datos de entrada y la identidad de las texturas vivas.
 struct Key {
@@ -60,7 +68,7 @@ struct Key {
     }
 };
 struct Slot { Key key; uint64_t epoch=0; };
-struct Store { Slot tile[12]; Key scratch; };
+struct Store { Slot tile[12], second; Key scratch; };
 static_assert(sizeof(Store)<176*1024);
 
 // Prueba conservadora de cobertura. El primer quad debe sobrescribir todos
@@ -278,7 +286,15 @@ struct Probe {
     }
 };
 
+struct Pair {
+    static constexpr size_t none=~size_t(0);
+    size_t first=none,last=none;
+    bool shared=false,pending=false;
+    bool contains(size_t index) const { return index==first || index==last; }
+};
+
 struct TileStats {
+    unsigned shared=0,separate=0,pairEligible=0,pairHits=0;
     unsigned multiEligible=0,multiHits=0;
     Rejections rejected;
     unsigned frames=0,eligible=0,hits=0,duplicates=0,unknown=0;
@@ -287,6 +303,9 @@ struct TileStats {
                  unsigned(tilesEnabled()),frames,eligible,hits,duplicates,unknown);
         port_log("[ss-multirec] modo=%u aptas=%u aciertos=%u",
                  unsigned(multiEnabled()),multiEligible,multiHits);
+        port_log("[ss-pares] modo=%u mismo=%u distintos=%u aptas=%u aciertos=%u",
+                 unsigned(pairsEnabled()),shared,separate,pairEligible,pairHits);
+        shared=separate=pairEligible=pairHits=0;
         multiEligible=multiHits=0;
         rejected.flush(false,true);
         frames=eligible=hits=duplicates=unknown=0;
@@ -295,6 +314,7 @@ struct TileStats {
 
 struct Cache {
     TileStats extra;
+    Pair pair;
     bool wide=false;
     GLint front=0;
     Probe probe;
@@ -319,10 +339,33 @@ struct Cache {
     static bool tile(const Item& it) {
         return it.type==IT_COPY && ss_copies::direct(it,4,640,528) && (it.copy[1]&1023)<384;
     }
+    void findPair(const Prepared& p) {
+        // Solo la columna repetida observada en la RG35XX H. El inventario
+        // incluye escrituras de profundidad y copias no aptas para la caché.
+        const Item *a=nullptr,*b=nullptr;
+        for (unsigned i=0;i<count;++i) {
+            const auto& it=p.items[copies[i]];
+            if ((it.copy[1]&1023)!=64 || !tile(it)) continue;
+            if (b) return;
+            if (a) b=&it;
+            else a=&it;
+        }
+        if (!b) return;
+        const u32 ka=a->copy[3]&ss_copies::mask,kb=b->copy[3]&ss_copies::mask;
+        for (unsigned i=0;i<count;++i) {
+            const auto& other=p.items[copies[i]];
+            if (&other==a || &other==b) continue;
+            const u32 dest=other.copy[3]&ss_copies::mask;
+            if (dest==ka || dest==kb) return;
+        }
+        pair={size_t(a-p.items.data()),size_t(b-p.items.data()),ka==kb,false};
+        ++(pair.shared ? extra.shared : extra.separate);
+    }
     void begin(const Prepared& p,bool flat,int width,int height,unsigned bits) {
         ++epoch;
         active=count=0;
         pattern=wide=false;
+        pair={};
         const bool extend=(bits&2) && tilesEnabled();
         probe.active=false;
         const bool sample=(bits&2) && frames%30==0;
@@ -358,6 +401,7 @@ struct Cache {
         // El renderer no cambia glFrontFace. Consultar una vez por contexto,
         // sin imponer cambios de estado a los dibujos del juego.
         if (extend && !front) glGetIntegerv(GL_FRONT_FACE,&front);
+        if (wide && pairsEnabled()) findPair(p);
         if (wide) ++extra.frames;
         else ++matched;
         // Las escenas adicionales mantienen la invalidación normal al fallar.
@@ -367,8 +411,10 @@ struct Cache {
     const char* check(const Prepared& p,const Item& it,Key& next,unsigned& batch,bool* multi=nullptr) const {
         const unsigned x=it.copy[1]&1023;
         const u32 key=it.copy[3]&ss_copies::mask;
+        const bool paired=pair.contains(size_t(&it-p.items.data()));
         for (unsigned i=0;i<count;++i) {
             const auto& other=p.items[copies[i]];
+            if (paired && pair.contains(copies[i])) continue;
             if (&other!=&it && ((other.copy[3]&ss_copies::mask)==key ||
                     (tile(other) && (other.copy[1]&1023)==x))) {
                 return "duplicada";
@@ -398,23 +444,46 @@ struct Cache {
         unsigned batch=0;
         auto& next=store->scratch;
         const unsigned x=it.copy[1]&1023;
+        const size_t index=size_t(&it-p.items.data());
+        const bool paired=pair.contains(index);
+        const bool last=index==pair.last;
+        auto& slot=last && !pair.shared ? store->second : store->tile[x/32];
         bool multi=false;
         if (auto why=check(p,it,next,batch,wide && multiEnabled() ? &multi : nullptr)) {
+            // La escritura real sustituirá el contenido que se estaba comparando.
+            if (paired) {
+                slot.epoch=0;
+                pair.pending=false;
+            }
             (wide ? extra.rejected : rejected).add(why,x,it.copy[3]&ss_copies::mask,batch);
             if (!strcmp(why,"duplicada")) ++(wide ? extra.duplicates : duplicates);
             else ++(wide ? extra.unknown : unknown);
             return false;
         }
-        auto& slot=store->tile[x/32];
         ++(wide ? extra.eligible : eligible);
-        bool hit=resident && slot.epoch && slot.epoch+1==epoch && next.same(slot.key);
+        // Con un solo destino, la segunda transferencia solo puede ver el
+        // resultado verificado de la primera. Sin esa prueba siempre se copia.
+        const bool previous=last && pair.shared ? pair.pending : slot.epoch && slot.epoch+1==epoch;
+        const bool hit=resident && previous && next.same(slot.key);
+        if (paired) {
+            ++extra.pairEligible;
+            if (hit) ++extra.pairHits;
+        }
         if (multi) {
             ++extra.multiEligible;
             if (hit) ++extra.multiHits;
         }
         if (hit) ++(wide ? extra.hits : hits);
         else slot.key.save(next);
-        slot.epoch=epoch;
+        // Si la última operación se omite por otro camino, nunca publicar
+        // la primera como resultado final de un destino compartido.
+        if (pair.shared && index==pair.first) {
+            pair.pending=true;
+            slot.epoch=0;
+        } else {
+            if (last) pair.pending=false;
+            slot.epoch=epoch;
+        }
         return hit;
     }
     void finish() {

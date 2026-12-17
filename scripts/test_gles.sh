@@ -27,13 +27,19 @@ TUNA_DEBUG=0 TUNA_SS_TILES=0 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUN
 
 # Reutilizar solo superficies comprobadas, en el camino de shader y el de blit.
 for lotes in 0 7; do
-    TUNA_DEBUG=0 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+    TUNA_DEBUG=0 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
       EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
 
 # Control con la caché de un registro aunque TILES esté activo.
-TUNA_DEBUG=0 TUNA_SS_MULTIREC=0 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+TUNA_DEBUG=0 TUNA_SS_PARES=0 TUNA_SS_MULTIREC=0 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
   EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+
+# Repetición de la región de x=64, con el camino normal y con blit.
+for lotes in 0 7; do
+    TUNA_DEBUG=0 TUNA_SS_PARES=1 TUNA_SS_MULTIREC=1 TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES="$lotes" TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+      EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+done
 
 # Comparar los triángulos y el estado de los vértices con el camino original.
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
