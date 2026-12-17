@@ -252,6 +252,18 @@ Los modos 1 y 2 comparten una caché aparte, `shaders-vstex-registro.bin`. Recor
 
 En cada ventana, compara `[ss-registro]` con la línea `[ss-presenta]` de la misma ventana. Los contadores de lotes e índices son totales. Divide entre `cuadros` para comparar cargas. `aptos` cuenta lotes de un solo registro y `directos` los enviados por uniforme. `indices_aptos` mide el alcance potencial en índices de dibujo. Un vértice puede repetirse, por lo que esta cifra no mide lecturas físicas de la GPU. Las dos rutas del modo 2 usan el mismo shader con una condición adicional. Si hay mejora, conviene contrastarla con el modo 0 antes de activarla por defecto.
 
+### Regiones de color con dos copias de profundidad
+
+`TUNA_SS_Z2=0` conserva el comportamiento anterior y es el valor predeterminado. El modo 1 amplía la reutilización a cuadros con exactamente 31 copias de color, 13 regiones pequeñas y dos copias de profundidad. Se mantienen ambas copias Z. Antes de aprovechar una región se comprueban sus dependencias, los destinos repetidos y la continuidad entre cuadros.
+
+Para comparar usa `TUNA_SS_Z2=2`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_FILA=1`, `TUNA_SS_LOTES=0`, `TUNA_SS_POST=0`, `TUNA_SS_FETCH=1`, `TUNA_SS_PRESENTA=1`, `TUNA_SS_REGISTRO=0` y `TUNA_SS_POSTFX=0`. Si REGISTRO, PRESENTA, POSTFX, FETCH, POST o FILA valen 2, se desactiva la comparación Z2. Comprueba `[ss-z2-inicio] modo=2`.
+
+Repite el recorrido lento y permanece unos 160 s en la misma zona. Revisa ojos, sombras y suelo al girar y al regresar. Si hay defectos vuelve a `TUNA_SS_Z2=0` y reinicia. La secuencia de rutas 0, 1, 1, 0 solo avanza en ventanas de unos 10 s con al menos un cuadro del patrón. En `[ss-z2]`, `patron` cuenta esos cuadros, `aciertos` las copias de color evitadas por reutilización y `grupos` las filas agrupadas. Las medias de `lotes` y `render_ms` corresponden solo al patrón. Compara los FPS y el p95 de `[ss-presenta]` en ventanas de carga similar y alta proporción de cuadros del patrón.
+
+### Caché de programas GLES
+
+Al abrir una caché válida y con permiso de escritura, `[ss-shaders] modo=anexar` indica que solo se guardarán programas nuevos. Las entradas truncadas u obsoletas provocan la reconstrucción con los programas aceptados por el controlador. El compilador publica el programa antes de escribir en disco. La ruta de compilación síncrona todavía puede tardar al encontrar un shader nuevo.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

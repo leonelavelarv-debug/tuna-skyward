@@ -428,6 +428,67 @@ void main(){c=vec4(floor(gl_FragCoord.x/32.0)*17.0,mod(floor(gl_FragCoord.x),32.
             rs={};
             puts("OK fila con BP 0x43 mixto, dependencias, borrados, caché y alternancia");
         }
+        if (ss_menu::rowMode()==1 && !ss_menu::pairsEnabled() &&
+            ss_efb::fetchMode()!=2 && ss_copies::postMode()!=2) {
+            const auto saved=p.items;
+            auto& t=ss_z2::trial;
+            t.start("2");
+            assert(t.mode==2 && !t.active());
+            t.next();
+            assert(t.step==0);
+            while (p.items.size()<31+13) {
+                auto extra=last;
+                extra.copy[3]=500+p.items.size();
+                p.items.push_back(extra);
+            }
+            auto depth=last;
+            depth.copyPixFmt=3;
+            depth.copy[3]=900;
+            p.items.push_back(depth);
+            depth.copy[3]=901;
+            p.items.push_back(depth);
+            ss_menu::rowStats={};
+            im.ssMenu={};
+            upload(193);
+            for(unsigned pass=0;pass<4;++pass) {
+                const bool fast=pass==1 || pass==2;
+                assert(t.active()==fast);
+                run(0,193);
+                run(0,193);
+                assert(im.ssMenu.twoDepth && im.ssMenu.wide==fast && im.ssMenu.count==33);
+                assert(t.counts.matched==2 && t.counts.frames==2);
+                assert(t.counts.groups==(fast ? 2u : 0u));
+                assert(t.counts.hits==(fast ? (pass==1 ? 11u : 22u) : 0u));
+                for(unsigned key:{900u,901u}) {
+                    auto& c=im.copies.at(copyKey(0,key<<5));
+                    assert(c.frame==p.number);
+                }
+                t.next();
+            }
+            assert(!t.step);
+            t.start("1");
+            upload(91);
+            run(0,91);
+            assert(!t.counts.hits);
+            // Un destino de profundidad repetido también bloquea la reutilización.
+            p.items.back().copy[3]=100;
+            im.ssMenu.begin(p,true,640,528,mode);
+            unsigned batch=0;
+            assert(!strcmp(im.ssMenu.check(p,p.items[1],im.ssMenu.store->scratch,batch),"duplicada"));
+            p.items.back()=depth;
+            p.items.push_back(depth);
+            im.ssMenu.begin(p,true,640,528,mode);
+            assert(!im.ssMenu.wide && !im.ssMenu.twoDepth);
+            p.items.pop_back();
+            p.items.erase(p.items.end()-3);
+            im.ssMenu.begin(p,true,640,528,mode);
+            assert(!im.ssMenu.wide && !im.ssMenu.twoDepth);
+            p.items=saved;
+            t.start(nullptr);
+            ss_menu::rowStats={};
+            im.ssMenu={};
+            puts("OK Z2 control y prueba, continuidad, color, dos Z y límites");
+        }
         if (ss_menu::pairsEnabled()) {
             im.ssMenu={};
             while (p.items.size()<30+13) {

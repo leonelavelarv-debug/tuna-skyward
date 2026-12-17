@@ -316,7 +316,7 @@ struct TileStats {
 struct Cache {
     TileStats extra;
     Pair pair;
-    bool wide=false;
+    bool wide=false, twoDepth=false;
     GLint front=0;
     Probe probe;
     Rejections rejected;
@@ -365,7 +365,7 @@ struct Cache {
     void begin(const Prepared& p,bool flat,int width,int height,unsigned bits) {
         ++epoch;
         active=count=0;
-        pattern=wide=false;
+        pattern=wide=twoDepth=false;
         pair={};
         const bool extend=(bits&2) && tilesEnabled();
         probe.active=false;
@@ -385,10 +385,12 @@ struct Cache {
             if ((item.copyPixFmt&7)!=3 && ++color>(extend ? 32u : 20u) && !sample) return;
             if (tile(item)) ++tiles;
         }
-        // Los formatos capturados tienen hasta una copia Z adicional.
-        // Nunca se usa un inventario incompleto para excluir duplicados.
+        // El límite de 33 sigue intacto. Exigir el inventario completo,
+        // incluidas las dos Z al comprobar destinos repetidos.
+        twoDepth=extend && tiles==13 && color==31 && count==33;
         wide=extend && tiles==13 && count<=color+1 &&
              (color==28 || color==30 || color==31 || color==32);
+        if (twoDepth && ss_z2::trial.active()) wide=true;
         pattern=count<=32 && color==20 && tiles==13;
         if (!pattern && !wide) {
             if (sample && probe.sampled<4) {

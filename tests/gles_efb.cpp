@@ -1,6 +1,7 @@
 // Compilar con scripts/test_gles.sh. Se incluyen las rutinas generadas para
 // probar las mismas llamadas GLES del port, sin arrancar el juego.
 #include <cassert>
+#include <unistd.h>
 #include <cstdarg>
 #include "gl_renderer.cpp"
 
@@ -142,6 +143,58 @@ static void benchmark() {
 
 #include "render_cases.inc"
 
+// Guardar dos binarios reales y comprobar reutilización, anexado y reparación.
+static void shaderCacheCases() {
+    GLint formats=0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS,&formats);
+    if (!formats) return;
+    char file[]="/tmp/ss-cache-test-XXXXXX";
+    int fd=mkstemp(file);
+    assert(fd>=0);
+    close(fd);
+    gpu::sShaderCachePath=file;
+    gpu::ShaderUid uid{};
+    uid.alphaFunc=0x3f;
+    uid.numTevStages=1;
+    uid.tevColor[0]=0x08ffff;
+    uid.tevAlpha[0]=0x08fff0;
+    auto closeCache=[](Renderer::Impl& im) {
+        assert(fclose(im.cacheOut)==0);
+        im.cacheOut=nullptr;
+        for (auto& kv:im.programs) glDeleteProgram(kv.second);
+    };
+    long size=0;
+    for (int pass=0;pass<4;++pass) {
+        Renderer::Impl im{};
+        im.loadShaderCache();
+        assert(im.cacheOut && im.programs.size()==size_t(std::min(pass,2)));
+        if (pass==1 || pass==2) {
+            assert(ftell(im.cacheOut)==size);
+            assert(fgetc(im.cacheOut)==EOF && feof(im.cacheOut) && !ferror(im.cacheOut));
+            assert(fseek(im.cacheOut,0,SEEK_END)==0);
+        }
+        if (pass<2) {
+            uid.fogSel=pass ? 4 : 0;
+            const auto program=im.buildProgram(uid);
+            assert(program);
+            im.storeBinary(uid,program);
+            glDeleteProgram(program);
+            const long next=ftell(im.cacheOut);
+            assert(next>size+4);
+            size=next;
+        } else if (pass==2) {
+            assert(fputc(0x55,im.cacheOut)!=EOF); // cabecera parcial
+        } else {
+            assert(ftell(im.cacheOut)==size);
+        }
+        closeCache(im);
+    }
+    assert(unlink(file)==0);
+    gpu::sShaderCachePath.clear();
+    assert(glGetError()==GL_NO_ERROR);
+    puts("OK shaders GLES, anexado y recuperación tras cabecera parcial");
+}
+
 int main() {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     assert(eglInitialize(d, nullptr, nullptr));
@@ -198,6 +251,7 @@ int main() {
     printf("OK fetch modo=%u api=%s píxeles, alfa, profundidad y stencil\n",ss_efb::fetchMode(),fetch.api);
     copies();
     renderCases();
+    shaderCacheCases();
     assert(glGetError() == GL_NO_ERROR);
     puts("OK EFB color, alfa, Z, stencil y reserva");
     if (std::getenv("SS_BENCH")) benchmark();

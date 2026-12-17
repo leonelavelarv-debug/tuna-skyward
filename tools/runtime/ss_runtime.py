@@ -339,6 +339,16 @@ GX_ALPHA_EDITS = (
         totals.render+=ssElapsed;
         totals.draws+=ss_render::profile.draws-ssFirstDraw;
     }
+    if (ss_z2::trial.mode) {
+        auto& stats=ss_z2::trial.counts;
+        ++stats.frames;
+        if (ssMenu.twoDepth) {
+            ++stats.matched;
+            stats.groups+=ss_menu::rowStats.groups-ssFirstGroup;
+            stats.renderNs+=ssElapsed;
+            stats.draws+=ss_render::profile.draws-ssFirstDraw;
+        }
+    }
     ssMenu.finish();
     ss_menu::rowStats.finish();
     ss_copies::stats.finish();
@@ -773,6 +783,64 @@ GX_TEX_EDITS = {
                 }""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
+        ("    std::mutex progLock;", "    std::mutex progLock;\n    std::mutex ssCacheWrite;", "candado de caché de shaders"),
+        ('''    FILE* in = fopen(sShaderCachePath.c_str(), "rb");''',
+         '''    FILE* in = fopen(sShaderCachePath.c_str(), "r+b");
+    const bool ssWritable = in != nullptr;
+    if (!in) in = fopen(sShaderCachePath.c_str(), "rb");
+    bool ssComplete = false;''', "abrir caché de programas"),
+        ('''                if (fread(hdr, 4, 3, in) != 3 || hdr[0] != sizeof(ShaderUid) || hdr[2] > (64u << 20)) break;''',
+         '''                const size_t ssRead = fread(hdr, 1, sizeof(hdr), in);
+                if (!ssRead && feof(in) && !ferror(in)) {
+                    ssComplete = true;
+                    break;
+                }
+                if (ssRead != sizeof(hdr) || hdr[0] != sizeof(ShaderUid) ||
+                    !hdr[2] || hdr[2] > (64u << 20)) break;''', "distinguir fin y registro truncado"),
+        ('''        fclose(in);
+    }
+    // Rewrite the cache with the entries that loaded; new programs are
+    // appended as they are built.''',
+         '''        // No reserializar programas ya verificados. Si la lectura
+        // falla, preservar el archivo para el siguiente inicio.
+        const bool ssClean = ssComplete && !stale && loaded == programs.size();
+        if (ssClean || !ssWritable || ferror(in)) {
+            if (ssClean && ssWritable && fseek(in, 0, SEEK_END) == 0) cacheOut = in;
+            else fclose(in);
+            port_log("gl: shader cache %s: %zu programs loaded, %zu stale", sShaderCachePath.c_str(), loaded, stale);
+            port_log("[ss-shaders] modo=%s precargados=%zu", cacheOut ? "anexar" : "solo-lectura", loaded);
+            return;
+        }
+        fclose(in);
+    }
+    // Caché ausente, incompleta o con entradas obsoletas: reconstruir
+    // usando solo los binarios que sí fueron aceptados por el controlador.''', "anexar sin reescribir shaders válidos"),
+        ('''    u32 hdr[3] = {(u32)sizeof(ShaderUid), (u32)format, (u32)got};''',
+         '''    if (got <= 0 || got > len) return;
+    u32 hdr[3] = {(u32)sizeof(ShaderUid), (u32)format, (u32)got};''', "descartar binario vacío"),
+        ('''    fwrite(hdr, 4, 3, cacheOut);''',
+         '''    std::lock_guard<std::mutex> ssGuard(ssCacheWrite);
+    fwrite(hdr, 4, 3, cacheOut);''', "serializar las entradas de caché"),
+        ('''            std::lock_guard<std::mutex> lock(progLock);
+            programs[uid] = prog;
+            pendingPrograms.erase(uid);
+            storeBinary(uid, prog);''',
+         '''            {
+                std::lock_guard<std::mutex> lock(progLock);
+                programs[uid] = prog;
+                pendingPrograms.erase(uid);
+            }
+            storeBinary(uid, prog);''', "publicar antes de guardar el programa asíncrono"),
+        ('''    std::lock_guard<std::mutex> lock(progLock);
+    programs[uid] = prog;
+    pendingPrograms.erase(uid);
+    storeBinary(uid, prog);''',
+         '''    {
+        std::lock_guard<std::mutex> lock(progLock);
+        programs[uid] = prog;
+        pendingPrograms.erase(uid);
+    }
+    storeBinary(uid, prog);''', "no retener la tabla durante la escritura síncrona"),
         ("    if (a.uid != b.uid || a.prim != b.prim", """    if (a.copyPixFmt!=b.copyPixFmt) return false;
     if (a.uid != b.uid || a.prim != b.prim""", "separar formatos del EFB"),
         ("a.depthWrite != b.depthWrite", "((a.depthTest || !(ss_copies::batches()&1)) && a.depthWrite != b.depthWrite)", "profundidad inactiva"),
@@ -893,6 +961,7 @@ GX_TEX_EDITS = {
     static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
     const bool ssFlat=!eye && !dumpingCopies && !noCopies && stopAfter<0 && hudMode==HudMode::Inline;
     const auto ssFirstDraw=ss_render::profile.draws;
+    const auto ssFirstGroup=ss_menu::rowStats.groups;
     const bool ssRecords=gVsDataTextures && ss_record::mode();
     const bool ssUniform=ssRecords && ssFlat && !gTunaDebugView && ss_record::window.active();
     const unsigned ssMode=ssFlat ? ss_copies::flags() : 0;
@@ -929,6 +998,7 @@ GX_TEX_EDITS = {
                             found->second.w==32 && found->second.h==32 &&
                             found->second.format==((ssBatches&4) ? ss_render::opaque : GLenum(GL_RGBA8));
                         cached=ssMenu.reuse(*this->cur,it,live);
+                        if (cached && ssMenu.twoDepth) ++ss_z2::trial.counts.hits;
                         if (cached) found->second.frame=this->cur->number;
                     }
                     noInvalidate=!cached && (ssMenu.active&1);
@@ -1046,7 +1116,7 @@ GX_TEX_EDITS = {
          """            if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
             if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -1078,7 +1148,7 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"'),
         ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
         sShaderCache = cache + "/shaders-vstex-registro.bin";
     gpu::setShaderCachePath(sShaderCache.c_str());'''),
@@ -1087,6 +1157,9 @@ void ssWaitPrepared() {
     const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
     if (getenv("TUNA_SS_REGISTRO"))
         port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
+    auto& ssZ2=ss_z2::trial;
+    ssZ2.start(getenv("TUNA_SS_Z2"));
+    if (getenv("TUNA_SS_Z2")) port_log("[ss-z2-inicio] modo=%u",ssZ2.mode);
     auto& ssFx=ss_postfx::test;
     ssFx.start(getenv("TUNA_SS_POSTFX"));
     if (ssFx.mode==2 && ssPolicy.setting==2) {
@@ -1110,8 +1183,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode || ssRegMode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1134,6 +1207,14 @@ void ssWaitPrepared() {
                          ssRegMode,unsigned(w.active()),w.step,w.frames,w.draws,w.eligible,w.sent,
                          (unsigned long long)w.indices,(unsigned long long)w.eligibleIndices,w.renderNs/1e6/frames);
                 w.next();
+            }
+            if (ssZ2.mode) {
+                const auto& c=ssZ2.counts;
+                const double n=c.matched ? c.matched : 1;
+                port_log("[ss-z2] modo=%u ruta=%u paso=%u cuadros=%u patron=%u aciertos=%u grupos=%u lotes=%.1f render_ms=%.3f",
+                         ssZ2.mode,unsigned(ssZ2.active()),ssZ2.step,c.frames,c.matched,c.hits,c.groups,
+                         c.draws/n,c.renderNs/1e6/n);
+                ssZ2.next();
             }
             statWaits = wt;'''),
     ),
@@ -1192,7 +1273,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
