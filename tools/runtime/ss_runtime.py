@@ -1015,6 +1015,69 @@ GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PA
                 '    "tuna-skyward: copia propia de tuna_gx dentro del runtime del juego" FORCE)')
 
 
+# Esta prueba es opcional. Una variante de host.cpp no debe desactivar el resto de GX.
+PRESENT_EDITS = {
+    "gl_renderer.cpp": (
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"'),
+        ('    std::condition_variable takenCv;', '    ss_present::Ready ssReady;\n    std::condition_variable takenCv;'),
+        ('        built = std::move(out);', '        built = std::move(out);\n        ssReady.cv.notify_one();'),
+        ('static Renderer::Impl* sImpl;', '''static Renderer::Impl* sImpl;
+
+void ssWaitPrepared() {
+    if (sImpl) sImpl->ssReady.wait(sImpl->workLock, sImpl->built);
+}'''),
+    ),
+    "host.cpp": (
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"'),
+        ('    bool wasBlack = false;', '''    bool wasBlack = false;
+    ss_present::Policy ssPolicy(getenv("TUNA_SS_PRESENTA"));'''),
+        ('        SDL_Event ev;\n        while (SDL_PollEvent(&ev)) {', '''        SDL_Event ev;
+        bool ssWindowEvent = false;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_WINDOWEVENT) ssWindowEvent = true;'''),
+        ('        if (!draw && !sVsync && black == wasBlack) {', '''        // Antes de repetir la imagen, esperar al productor sin retener workLock.
+        // Volver por SDL para procesar entrada, salida y cambios de pantalla.
+        if (!draw && !fresh && ssPolicy.active &&
+            ssPolicy.canWait(a2, sVsync, black, wasBlack, r.hasFrame(),
+                             sShotPending, ssWindowEvent, gpu::tunaDebugViews())) {
+            gpu::ssWaitPrepared();
+            ++ssPolicy.window.waits;
+            ssPolicy.window.waitSeconds += nowS() - a2;
+            tUpd += a1 - a0;
+            continue;
+        }
+        if (!draw && !sVsync && black == wasBlack) {'''),
+        ('        wasBlack = black;', '''        wasBlack = black;
+        if (ssPolicy.setting) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting) {
+                const auto& w = ssPolicy.window;
+                port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
+                         ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
+                         w.fresh, w.fresh / dt, w.repeated, w.black, w.waits,
+                         w.waitSeconds * 1000, w.samples, w.p95());
+                ssPolicy.next();
+            }
+            statWaits = wt;'''),
+    ),
+}
+
+
+def patch_present(src, work, patched):
+    host = os.path.join(src, "src", "host.cpp")
+    if os.path.isfile(host):
+        files = {"host.cpp": _rd(host), "gl_renderer.cpp": work}
+        for name, edits in PRESENT_EDITS.items():
+            for old, new in edits:
+                if files[name].count(old) != 1:
+                    print("AVISO: PRESENTA desactivado por cambio en", name, old.splitlines()[0])
+                    return work
+                files[name] = files[name].replace(old, new)
+        patched["host.cpp"] = files["host.cpp"]
+        return files["gl_renderer.cpp"]
+    print("AVISO: PRESENTA desactivado por falta de host.cpp")
+    return work
+
+
 def patch_tuna_gx_alpha(dst_rt, ws):
     """Copia tuna_gx dentro del runtime del juego con el alfa de RGB8_Z24 y lo enlaza."""
     src = os.path.join(ws, "tuna_gx")
@@ -1049,8 +1112,9 @@ def patch_tuna_gx_alpha(dst_rt, ws):
         return "**no aplicado**: tuna_gx con otra forma (%s)" % (", ".join(missing) or "TunaGx.cmake")
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
+    work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

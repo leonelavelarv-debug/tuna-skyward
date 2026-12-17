@@ -198,6 +198,24 @@ Se requiere el bit 1 de EFB (valores 1 o 3) y vista plana sin capturas ni depura
 
 En `[ss-fetch-inicio]`, `prueba=1` identifica una variante validada. Si aparece `api=ninguna`, no hay comparación válida. En `[ss-fetch]`, `ruta=0` es el control y `ruta=1` la lectura en el mismo destino. `aptas` y `directas` cuentan conversiones, no cuadros. Repite giros y movimiento en la misma zona dos minutos y comprueba brillo, colores, profundidad de campo y sombras. Compara bloques de carga similar, el tiempo de render completo, el p95 y los FPS renderizados. Si aparecen defectos, fija `TUNA_SS_FETCH=0` y reinicia.
 
+### Medir presentaciones repetidas en la RG35XX H
+
+Con el driver ARM de la G31, FETCH pasó la validación. En 13 pares de bloques de 120 cuadros con cuatro conversiones por cuadro, el tiempo medio del render pasó de 96.94 a 90.51 ms. Los bloques de FPS del host no coinciden con los de FETCH. Para medir la presentación, deja una sola variante de FETCH durante toda la prueba.
+
+Con el juego cerrado, fija `TUNA_SS_FETCH=1`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0` y `TUNA_SS_PRESENTA=2` en `tunaskyward/env.txt`. Mantén VSync. Comprueba que aparezca `api=ARM prueba=1` en la G31. Si ves fallos de color, vuelve a `TUNA_SS_FETCH=0` y reinicia.
+
+| TUNA_SS_PRESENTA | Acción |
+|---|---|
+| 0 o ausente | Conserva la presentación habitual y apaga la medición adicional. |
+| 1 | Espera al productor antes de volver a presentar una imagen sin cambios. |
+| 2 | Alterna cada ventana del host de unos 10 s. Empieza con la ruta habitual (0). |
+
+La ruta 1 espera la señal de cuadro preparado hasta 8 ms por vuelta. Tras cada espera vuelve a consultar los eventos y el mando. Deja de esperar al cumplirse 32 ms desde el último intercambio. Esos umbrales no limitan el tiempo de render, del controlador o del sistema. Se excluyen las pantallas negras, los cambios de ventana, las capturas, la depuración, el arranque sin imagen y los cuadros nuevos. Sin VSync queda el comportamiento original.
+
+En `[ss-presenta]`, compara `fps` (cuadros nuevos visibles enviados por segundo) y `p95_ms` (intervalo entre envíos nuevos tras SwapWindow, redondeado a ms). El valor 1001 agrupa intervalos de más de un segundo. Si `intervalos=0` el percentil no es válido. Se omiten intervalos que cruzan un cambio de bloque o una pantalla negra. `repetidas` y `negras` cuentan los demás intercambios. `espera_ms` acumula el tiempo de espera de la ventana. El contador general de pantalla puede bajar.
+
+Compara al menos un minuto con cámara fija y dos minutos repitiendo giros en una misma zona. Excluye cargas y ventanas con pantallas negras. Comprueba la respuesta de los controles, los fundidos y Select + Start. Mantén la ruta 1 solo si mejora la entrega de cuadros nuevos sin empeorar los intervalos largos ni los controles. Para revertir, fija `TUNA_SS_PRESENTA=0` y reinicia.
+
 ### Recuadro en la pantalla de título
 
 En el cuadro 1250 la escena aún está completa en la copia 20. Antes del

@@ -6,6 +6,14 @@ cd "$ROOT"
 python3 skyward.py --help > /dev/null
 echo "OK   skyward.py arranca"
 python3 -m unittest discover -s tests
+(
+  set -e
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  "${CXX:-c++}" -std=c++17 -pthread -Itools/runtime tests/present_host.cpp -o "$tmp/present"
+  "$tmp/present"
+  echo "OK   presentación, límites de espera e intervalos"
+)
 if [ -d third_party/ss/config/SOUE01 ]; then
   python3 tools/ss_inventario.py third_party/ss/config/SOUE01 --md /tmp/ss_inventario.md
   diff -q /tmp/ss_inventario.md docs/informes/ss_inventario.md > /dev/null \
