@@ -308,13 +308,17 @@ En la prueba del 17 de diciembre a las 22:58, PACK24 se activó en 8,416 de 16,3
 
 En cada repetición se usa el mismo rectángulo visible. Antes de modificar el EFB en el cuadro siguiente, el renderer ejecuta el borrado pendiente. Si ese cuadro carece de una nueva copia de pantalla, primero guarda la imagen anterior. Las copias intermedias, las texturas y las dimensiones del juego se conservan.
 
-Con una instalación SOUP01 existente, cierra el juego y ejecuta desde WSL tras compilar.
+Con una instalación SOUP01 existente, cierra el juego. Después de compilar, ejecuta este comando en PowerShell desde la raíz del proyecto. También sirve para repetir solo el envío.
 
-```bash
-bash scripts/desplegar_xfb_ssh.sh 192.168.68.110 2
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\desplegar_xfb.ps1
 ```
 
-OpenSSH solicita la contraseña de root en la terminal si hace falta. El script comprueba el SHA-256 antes de reemplazar el binario, respalda env.txt y configura FETCH, VBO y PRESENTA en 1, REGION y PACK24 en 0 y XFB en el modo pedido. Para volver a la presentación habitual cambia el último argumento a 0 o ajusta `TUNA_SS_XFB=0` en env.txt y reinicia.
+Windows intenta conectar a `KNULLI` por SSH y, si el puerto 22 no responde, prueba Samba. Si ambos fallan, pide la IP actual. También puedes indicar `-IP 192.168.68.110` si esa es la dirección de la consola. Introduce la contraseña de root en la terminal cuando se solicite. El script no guarda la clave. Si la conexión expira antes del aviso de contraseña, revisa la dirección, la red y los servicios de KNULLI.
+
+Para enviar solo por SSH desde WSL puedes usar `bash scripts/desplegar_xfb_ssh.sh 192.168.68.110 2`. Ambos métodos comprueban el SHA-256 antes de reemplazar el binario, respaldan env.txt y configuran FETCH, VBO y PRESENTA en 1, REGION y PACK24 en 0 y XFB en el modo pedido. El modo de prueba es 2. Para volver a la presentación habitual usa `-Modo 0` en PowerShell o cambia el último argumento de WSL a 0.
+
+El despliegue completo con `scripts\desplegar_knulli.ps1` también solicita la clave al usar una ruta de red. Para usar una sesión de Samba ya abierta indica `-UsarSesion`. Las rutas locales de microSD no piden contraseña.
 
 Busca `[ss-xfb-inicio] modo=2 shader=1`. En `[ss-xfb]`, compara `aptas`, `directas` y `guardadas`. Si no hay copias aptas, la prueba permanece en el mismo paso. Compara los FPS de imágenes nuevas y p95 de `[ss-presenta]` con lotes e índices similares. Recorre dos zonas durante dos minutos cada una y comprueba bordes, pausas y fundidos.
 

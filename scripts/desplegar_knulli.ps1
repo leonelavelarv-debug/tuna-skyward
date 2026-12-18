@@ -7,17 +7,28 @@
 param(
   [string]$Ports = "\\KNULLI\share\roms\ports",
   [string]$Datos = "",
-  [string]$TunaKart = "C:\tuna-kart"
+  [string]$TunaKart = "C:\tuna-kart",
+  [string]$Usuario = "root",
+  [switch]$UsarSesion
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-if (-not (Test-Path $Ports)) { throw "No existe $Ports (¿está encendida la consola con Samba, o conectada la microSD?)" }
-$dst = Join-Path $Ports "tunaskyward"
 $build = Join-Path $TunaKart "build-skyward-aarch64"
 $bin = Join-Path $build "tunaskyward"
 if (-not (Test-Path -LiteralPath $bin -PathType Leaf) -or (Get-Item -LiteralPath $bin).Length -eq 0) {
   throw "Falta el ejecutable $bin. Compila con wsl bash scripts/compilar_aarch64.sh"
 }
+# Solo para Samba. net.exe lee la clave en la terminal sin guardarla.
+if (!$UsarSesion -and $Ports -match '^(\\\\[^\\]+\\[^\\]+)(?:\\|$)') {
+  $recurso = $Matches[1]
+  Write-Host "Acceso a $recurso como $Usuario. Introduce la contraseña de KNULLI."
+  net.exe use $recurso '*' "/user:$Usuario" /persistent:no
+  if ($LASTEXITCODE -ne 0) {
+    throw "Falló el acceso a $recurso. Revisa la dirección y el mensaje de Windows. Si ya tienes una sesión válida, usa -UsarSesion."
+  }
+}
+if (-not (Test-Path $Ports)) { throw "No existe $Ports (¿está encendida la consola con Samba, o conectada la microSD?)" }
+$dst = Join-Path $Ports "tunaskyward"
 function Test-SkywardData([string]$Path) {
   foreach ($file in "sys\boot.bin", "sys\fst.bin", "sys\main.dol", "files\rels.arc") {
     $item = Join-Path $Path $file

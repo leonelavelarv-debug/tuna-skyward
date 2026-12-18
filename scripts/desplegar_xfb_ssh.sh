@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # WSL, sobre una instalación existente. OpenSSH pide la contraseña en la terminal.
 set -euo pipefail
-ip=${1:-192.168.68.110}
+ip=${1:-KNULLI}
 mode=${2:-2}
-[[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && $mode =~ ^[012]$ && $# -le 2 ]] || {
+[[ ( $ip == KNULLI || $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ) && $mode =~ ^[012]$ && $# -le 2 ]] || {
     echo 'Uso: bash scripts/desplegar_xfb_ssh.sh [IPv4] [0|1|2]' >&2
     exit 2
 }
@@ -14,8 +14,13 @@ bin=/mnt/c/tuna-kart/build-skyward-aarch64/tunaskyward
     exit 1
 }
 hash=$(sha256sum "$bin" | cut -d' ' -f1)
-echo "Conectando con KNULLI en $ip por SSH..."
-ssh -T -o ConnectTimeout=10 "root@$ip" "hash=$hash; mode=$mode;" '
+echo "Conectando a $ip por SSH. Escribe la clave de root cuando OpenSSH la solicite."
+# OpenSSH lee la clave en la terminal. stdin transporta solo el binario.
+ssh -T -o ConnectTimeout=10 -o ServerAliveInterval=15 \
+    -o BatchMode=no -o ControlPath=none -o PubkeyAuthentication=no \
+    -o PreferredAuthentications=password,keyboard-interactive \
+    -o PasswordAuthentication=yes -o KbdInteractiveAuthentication=yes \
+    "root@$ip" "hash=$hash; mode=$mode;" '
 set -eu
 cd /userdata/roms/ports/tunaskyward
 [ -s tunaskyward ] && [ -f env.txt ] && [ "$(head -c6 data/sys/boot.bin)" = SOUP01 ] ||
