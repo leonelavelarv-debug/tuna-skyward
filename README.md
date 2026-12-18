@@ -284,6 +284,22 @@ Para medir conserva FETCH=1, PRESENTA=1, VBO=1, FILA=1, MENU=3 y TILES=1. Deja P
 
 En `[ss-region]`, `cambios` cuenta las conversiones, `pares` los ciclos aptos y `recortes` los ciclos optimizados. `pixeles` es el área de conversión evitada por cuadro, sin descontar el trabajo de restaurar el alfa. Los lotes, índices y tiempo de render son medias por cuadro. Compara los FPS y el p95 de `[ss-presenta]` en ventanas con carga y pares por cuadro similares. La restauración del alfa puede anular parte del ahorro. Una ventana con cero pares no permite evaluar el cambio.
 
+### Probar PACK24 en las conversiones RGB8 y RGBA6
+
+En el registro del 17 de diciembre a las 22:01, REGION detectó cero pares aptos en 26 057 cambios de formato durante 77 ventanas. Las dos rutas nunca se alternaron. Para esta prueba usa `TUNA_SS_REGION=0`, `TUNA_SS_FETCH=1`, `TUNA_SS_VBO=1` y `TUNA_SS_PACK24=2`. Mantén PRESENTA y FILA en 1, MENU en 3, TILES en 1 y Z2, REGISTRO, LOTES, POST y POSTFX en 0.
+
+El shader alternativo usa `packUnorm4x8` y `unpackUnorm4x8` para redistribuir 24 bits de color mediante máscaras y desplazamientos. Convierte toda la superficie sin cambiar la resolución, los canales guardados en las texturas ni las copias de profundidad. Conserva el programa original de FETCH. Solo se prueba el alternativo si FETCH está activo y verificado al iniciar. Se comprueban 256 píxeles en ambos sentidos en un destino de 16 × 16. Si falla la validación continúa el programa anterior. El modo 2 requiere que ninguna otra prueba esté alternando.
+
+| TUNA_SS_PACK24 | Comportamiento |
+|---|---|
+| 0 o ausente | Conversión anterior. |
+| 1 | Usa la variante empaquetada cuando pasa el control. |
+| 2 | Compara las dos rutas en ventanas de unos 10 s con secuencia 0, 1, 1, 0. Solo avanza si hubo conversiones. |
+
+Verifica `[ss-pack24-inicio] modo=2` y `prueba=1`. Cada línea `[ss-pack24]` cuenta los cambios a RGBA6 en `a6`, a RGB8 en `a8` y el total hecho con el shader alternativo en `empaquetadas`. Con ruta 1 el último debe igualar la suma de los dos anteriores. Los lotes, índices y milisegundos de render son medias por cuadro. Compara FPS y p95 de `[ss-presenta]` entre ventanas de carga similar y con el mismo número de cambios por cuadro. Mantén la primera zona al menos 120 s y repite el recorrido en la segunda. Revisa sombras, colores, brillo y transiciones. Si aparece algún defecto devuelve PACK24 a 0 y reinicia.
+
+En el banco de pruebas de Mesa con FETCH disponible, `SS_ALL_COLORS=1 SS_REQUIRE_FETCH=1 bash scripts/test_gles.sh` comprueba los 16 777 216 valores RGB en ambas direcciones. Esta prueba exhaustiva solo se ejecuta en el banco de pruebas.
+
 ### Caché de programas GLES
 
 Al abrir una caché válida y con permiso de escritura, `[ss-shaders] modo=anexar` indica que solo se guardarán programas nuevos. Las entradas truncadas u obsoletas provocan la reconstrucción con los programas aceptados por el controlador. El compilador publica el programa antes de escribir en disco. La ruta de compilación síncrona todavía puede tardar al encontrar un shader nuevo.

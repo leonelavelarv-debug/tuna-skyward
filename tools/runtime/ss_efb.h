@@ -8,6 +8,7 @@
 #include <string>
 #include "port/port.h"
 #include "ss_render.h"
+#include "ss_pack24.h"
 
 namespace ss_efb {
 inline unsigned mode() {
@@ -123,7 +124,7 @@ struct Fetch {
     }
 
     template<class Compile,class Link>
-    void init(GLuint vao,const char* vs,const char* fs,Compile compile,Link link) {
+    void init(GLuint vao,const char* vs,const char* fs,Compile compile,Link link,bool packed=false) {
         *this={};
         if (!fetchMode() || !(mode()&1)) return;
         GLint count=0;
@@ -138,6 +139,7 @@ struct Fetch {
         for (int i=0;i<2 && !program;++i) {
             if (!(i ? arm : ext)) continue;
             std::string src(fs);
+            if (packed) src.insert(src.find('\n')+1,"#define SS_PACK24 1\n");
             src.insert(src.find('\n')+1,i ?
                 "#extension GL_ARM_shader_framebuffer_fetch : require\n#define SS_ARM 1\n" :
                 "#extension GL_EXT_shader_framebuffer_fetch : require\n#define SS_EXT 1\n");
@@ -152,11 +154,28 @@ struct Fetch {
             to6=loc;
             api=i ? "ARM" : "EXT";
         }
-        port_log("[ss-fetch-inicio] ext=%u arm=%u api=%s prueba=%u",
+        if (!packed) port_log("[ss-fetch-inicio] ext=%u arm=%u api=%s prueba=%u",
                  unsigned(ext),unsigned(arm),api,unsigned(program!=0));
     }
 };
 inline Fetch fetch;
+inline Fetch packedFetch;
+
+// Conservar el programa anterior listo para el control y el retorno seguro.
+// La validación de cada candidato prueba ambas direcciones sin leer el EFB del juego.
+template<class Compile,class Link>
+void initPack(GLuint vao,const char* vs,const char* fs,Compile compile,Link link) {
+    auto& trial=ss_pack24::trial;
+    trial={};
+    const auto request=ss_pack24::requested();
+    if (request && fetchMode()==1 && fetch.enabled()) {
+        packedFetch.init(vao,vs,fs,compile,link,true);
+        if (packedFetch.program) trial.mode=request;
+    }
+    if (std::getenv("TUNA_SS_PACK24"))
+        port_log("[ss-pack24-inicio] modo=%u api=%s prueba=%u",trial.mode,
+                 trial.mode ? packedFetch.api : "ninguna",unsigned(trial.mode!=0));
+}
 
 struct Stats {
     unsigned swaps = 0, reused = 0, created = 0, count = 0;

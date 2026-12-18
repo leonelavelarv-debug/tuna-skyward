@@ -339,6 +339,13 @@ GX_ALPHA_EDITS = (
         totals.render+=ssElapsed;
         totals.draws+=ss_render::profile.draws-ssFirstDraw;
     }
+    if (ss_pack24::trial.mode) {
+        auto& c=ss_pack24::trial.counts;
+        ++c.frames;
+        c.render+=ssElapsed;
+        c.batches+=ss_render::profile.draws-ssFirstDraw;
+        c.indices+=this->cur->indices.size();
+    }
     if (regionTest.mode) {
         auto& c=regionTest.counts;
         ++c.frames;
@@ -471,6 +478,22 @@ void main() {
     vec4 c = texelFetch(s_src, ivec2(gl_FragCoord.xy), 0);
 #endif
 """
+     """#ifdef SS_PACK24
+    // packUnorm4x8 pone el primer canal en los ocho bits bajos.
+    // Conservar los seis bits altos de cada byte y replicar los dos de arriba.
+    if (u_to6 != 0) {
+        uint rgb = packUnorm4x8(c.bgra);
+        uint q = ((rgb >> 16) & 0xfcu) | ((rgb >> 2) & 0xfc00u) |
+                 ((rgb << 12) & 0xfc0000u) | (rgb << 26);
+        o = unpackUnorm4x8(q | ((q >> 6) & 0x03030303u));
+    } else {
+        uint q = packUnorm4x8(c);
+        uint rgb = ((q & 0xfcu) << 16) | ((q & 0xfc00u) << 2) |
+                   ((q & 0xfc0000u) >> 12) | (q >> 26);
+        o = unpackUnorm4x8(rgb | 0xff000000u).bgra;
+    }
+#else
+"""
      "    if (u_to6 != 0) {\n"
      "        uvec3 b = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));\n"
      "        uint v = (b.r << 16) | (b.g << 8) | b.b;\n"
@@ -481,6 +504,7 @@ void main() {
      "        uint v = (s.r << 18) | (s.g << 12) | (s.b << 6) | s.a;\n"
      "        o = vec4(float(v >> 16), float((v >> 8) & 255u), float(v & 255u), 255.0) / 255.0;\n"
      "    }\n"
+     "#endif\n"
      "}\n"
      ")\";\n"
      "static GLuint sTunaSSReinterpretProg = 0, sTunaSSReinterpretTex = 0, sTunaSSReinterpretFbo = 0;\n"
@@ -501,7 +525,8 @@ void main() {
     ("    glGenVertexArrays(1, &copyVao);",
      """    glGenVertexArrays(1, &copyVao);
     if (sTunaSSReinterpretProg)
-        ss_efb::fetch.init(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);""",
+        ss_efb::fetch.init(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);
+    ss_efb::initPack(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);""",
      "comprobar lectura del framebuffer al arrancar"),
     ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
      "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
@@ -561,8 +586,16 @@ void main() {
      "    glDisable(GL_STENCIL_TEST);\n"
      "    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);\n"
      """    if (direct) {
-        glUseProgram(ss_efb::fetch.program);
-        glUniform1i(ss_efb::fetch.to6,to6 ? 1 : 0);
+        auto& test=ss_pack24::trial;
+        const bool packed=test.active() && ss_efb::packedFetch.program;
+        if (test.mode) {
+            if (to6) ++test.counts.to6;
+            else ++test.counts.from6;
+            test.counts.packed+=packed;
+        }
+        const auto& shader=packed ? ss_efb::packedFetch : ss_efb::fetch;
+        glUseProgram(shader.program);
+        glUniform1i(shader.to6,to6 ? 1 : 0);
     } else {
         glUseProgram(sTunaSSReinterpretProg);
         glUniform1i(sTunaSSReinterpretTo6,to6 ? 1 : 0);
@@ -1213,7 +1246,7 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"\n#include "ss_pack24.h"'),
         ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
         sShaderCache = cache + "/shaders-vstex-registro.bin";
     gpu::setShaderCachePath(sShaderCache.c_str());'''),
@@ -1222,6 +1255,7 @@ void ssWaitPrepared() {
     const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
     if (getenv("TUNA_SS_REGISTRO"))
         port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
+    auto& ssPack=ss_pack24::trial;
     auto& ssRegion=ss_region::trial;
     ssRegion.start(getenv("TUNA_SS_REGION"));
     if (getenv("TUNA_SS_REGION")) port_log("[ss-region-inicio] modo=%u",ssRegion.mode);
@@ -1254,8 +1288,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1303,6 +1337,14 @@ void ssWaitPrepared() {
                          ssRegion.mode,unsigned(ssRegion.active()),ssRegion.step,c.frames,
                          c.changes,c.pairs,c.clipped,c.saved/n,c.render/1e6/n,c.batches/n,c.indices/n);
                 ssRegion.next();
+            }
+            if (ssPack.mode) {
+                const auto& c=ssPack.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-pack24] modo=%u ruta=%u paso=%u cuadros=%u a6=%u a8=%u empaquetadas=%u render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssPack.mode,unsigned(ssPack.active()),ssPack.step,c.frames,c.to6,c.from6,
+                         c.packed,c.render/1e6/n,c.batches/n,c.indices/n);
+                ssPack.next();
             }
             statWaits = wt;'''),
     ),
@@ -1361,7 +1403,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
