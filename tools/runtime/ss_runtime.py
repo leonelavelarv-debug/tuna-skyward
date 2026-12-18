@@ -1236,7 +1236,70 @@ GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PA
 # Esta prueba es opcional. Una variante de host.cpp no debe desactivar el resto de GX.
 PRESENT_EDITS = {
     "gl_renderer.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_xfb.h"'),
+        ('    ss_menu::Cache ssMenu;', '''    ss_menu::Cache ssMenu;
+    Item ssPendingXfb{};'''),
+        ('void Renderer::destroyTarget(EfbTarget& t) {', '''void Renderer::destroyTarget(EfbTarget& t) {
+    if (ss_xfb::view.tex==t.color) ss_xfb::view={};'''),
+        ('        if (!vr) {', '        if (!vr && !ssCached) {'),
+        ('    // Start of frame: the EFB is cleared', '''    auto& ssXfb=ss_xfb::trial;
+    auto& ssView=ss_xfb::view;
+    if (ssView.tex) {
+        // Un cuadro grabado puede terminar antes de GXCopyDisp. Guardar
+        // la imagen anterior si falta su reemplazo, antes de tocar el EFB.
+        bool replace=false;
+        if (!eye && !dumpingCopies && !gTunaDebugView && gDebugStopAfterDraws<0 &&
+            hudMode==HudMode::Inline && ssView.fbo==efb.fbo) {
+            for (auto i=items.rbegin();i!=items.rend();++i) {
+                if (i->type==IT_COPY && (i->copy[9]&ss_copies::xfb)) {
+                    replace=true;
+                    break;
+                }
+            }
+        }
+        EfbTarget previous{};
+        previous.fbo=ssView.fbo;
+        previous.color=ssView.tex;
+        previous.width=kEfbW;
+        previous.height=kEfbH;
+        ssView={};
+        if (!replace) ++ssXfb.counts.restored;
+        // ssCached conserva el borrado GX de color, alfa y Z, sin blit.
+        if (!replace || (ssPendingXfb.copy[9]&ss_copies::clear))
+            doCopy(ssPendingXfb,previous,r,false,false,false,nullptr,replace);
+    }
+
+    // Start of frame: the EFB is cleared'''),
+        ('            if (cached) {', '''            bool useView=false;
+            if (ssXfb.mode && phase==ss_render::Display) {
+                ++ssXfb.counts.displays;
+                const int x=it.copy[1]&1023, y=(it.copy[1]>>10)&1023;
+                const int w=1+(it.copy[2]&1023), h=1+((it.copy[2]>>10)&1023);
+                size_t tail=ssIndex+1;
+                while (tail<items.size() && items[tail].type==IT_MARKER) ++tail;
+                if (ssFlat && !gTunaDebugView && !ssInRow && tail==items.size() &&
+                    action==ss_copies::Write && cur==&efb && efb.color &&
+                    efb.width==kEfbW && efb.height==kEfbH && x+w<=kEfbW && y+h<=kEfbH) {
+                    ++ssXfb.counts.eligible;
+                    useView=ssXfb.active() && ss_xfb::program;
+                    if (useView) {
+                        ++ssXfb.counts.direct;
+                        ssPendingXfb=it;
+                        ssView={efb.color,efb.fbo,x,kEfbH-y-h,w,h};
+                    }
+                }
+            }
+            if (useView) {
+                // El host conserva la vista para las repeticiones de la VI.
+            } else if (cached) {'''),
+        ('    if (ss_pack24::trial.mode) {', '''    if (ssXfb.mode) {
+        auto& c=ssXfb.counts;
+        ++c.frames;
+        c.render+=ssElapsed;
+        c.batches+=ss_render::profile.draws-ssFirstDraw;
+        c.indices+=this->cur->indices.size();
+    }
+    if (ss_pack24::trial.mode) {'''),
         ('    std::condition_variable takenCv;', '    ss_present::Ready ssReady;\n    std::condition_variable takenCv;'),
         ('        built = std::move(out);', '        built = std::move(out);\n        ssReady.cv.notify_one();'),
         ('static Renderer::Impl* sImpl;', '''static Renderer::Impl* sImpl;
@@ -1246,7 +1309,23 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"\n#include "ss_pack24.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_xfb.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"\n#include "ss_pack24.h"'),
+        ('    glLinkProgram(sBlitProg);', '''    glLinkProgram(sBlitProg);
+    const unsigned ssMode=ss_xfb::requested();
+    ss_xfb::trial={};
+    ss_xfb::view={};
+    if (ssMode && ss_xfb::init(v)) ss_xfb::trial.mode=ssMode;
+    if (getenv("TUNA_SS_XFB"))
+        port_log("[ss-xfb-inicio] modo=%u shader=%u",ss_xfb::trial.mode,unsigned(ss_xfb::program!=0));'''),
+        ('''    glUseProgram(sBlitProg);
+    glUniform1f(sBlitFlip, sFlip ? 1.0f : 0.0f);''', '''    if (ss_xfb::view.tex && tex==ss_xfb::view.tex) ss_xfb::bind(sFlip);
+    else {
+        glUseProgram(sBlitProg);
+        glUniform1f(sBlitFlip, sFlip ? 1.0f : 0.0f);
+    }'''),
+        ('        GLuint tex = r.xfbTexture() ? r.xfbTexture() : sEfb.color;',
+         '''        GLuint tex = ss_xfb::view.tex ? ss_xfb::view.tex :
+                     (r.xfbTexture() ? r.xfbTexture() : sEfb.color);'''),
         ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
         sShaderCache = cache + "/shaders-vstex-registro.bin";
     gpu::setShaderCachePath(sShaderCache.c_str());'''),
@@ -1255,6 +1334,7 @@ void ssWaitPrepared() {
     const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
     if (getenv("TUNA_SS_REGISTRO"))
         port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
+    auto& ssXfb=ss_xfb::trial;
     auto& ssPack=ss_pack24::trial;
     auto& ssRegion=ss_region::trial;
     ssRegion.start(getenv("TUNA_SS_REGION"));
@@ -1288,8 +1368,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1337,6 +1417,14 @@ void ssWaitPrepared() {
                          ssRegion.mode,unsigned(ssRegion.active()),ssRegion.step,c.frames,
                          c.changes,c.pairs,c.clipped,c.saved/n,c.render/1e6/n,c.batches/n,c.indices/n);
                 ssRegion.next();
+            }
+            if (ssXfb.mode) {
+                const auto& c=ssXfb.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-xfb] modo=%u ruta=%u paso=%u cuadros=%u xfb=%u aptas=%u directas=%u guardadas=%u render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssXfb.mode,unsigned(ssXfb.active()),ssXfb.step,c.frames,c.displays,c.eligible,
+                         c.direct,c.restored,c.render/(1e6*n),c.batches/n,c.indices/n);
+                ssXfb.next();
             }
             if (ssPack.mode) {
                 const auto& c=ssPack.counts;
@@ -1403,7 +1491,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

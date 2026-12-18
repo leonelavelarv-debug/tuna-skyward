@@ -300,6 +300,24 @@ Verifica `[ss-pack24-inicio] modo=2` y `prueba=1`. Cada línea `[ss-pack24]` cue
 
 En el banco de pruebas de Mesa con FETCH disponible, `SS_ALL_COLORS=1 SS_REQUIRE_FETCH=1 bash scripts/test_gles.sh` comprueba los 16 777 216 valores RGB en ambas direcciones. Esta prueba exhaustiva solo se ejecuta en el banco de pruebas.
 
+### Presentar directamente desde el EFB
+
+En la prueba del 17 de diciembre a las 22:58, PACK24 se activó en 8,416 de 16,391 conversiones. En ocho pares adyacentes con cuatro conversiones por cuadro y hasta 5 % de diferencia en lotes e índices se midieron 8.76 FPS con la ruta habitual y 8.65 con PACK24. Para aislar la siguiente prueba, deja PACK24 y REGION en 0.
+
+`TUNA_SS_XFB=0` conserva la presentación habitual y es el valor predeterminado. El valor 1 usa el EFB directamente cuando la copia de pantalla cierra el cuadro a escala nativa. El valor 2 alterna en bloques de unos diez segundos con la secuencia habitual, directa, directa, habitual. Desactiva otras comparaciones simultáneas. Si falla el shader, sigue la presentación habitual.
+
+En cada repetición se usa el mismo rectángulo visible. Antes de modificar el EFB en el cuadro siguiente, el renderer ejecuta el borrado pendiente. Si ese cuadro carece de una nueva copia de pantalla, primero guarda la imagen anterior. Las copias intermedias, las texturas y las dimensiones del juego se conservan.
+
+Con una instalación SOUP01 existente, cierra el juego y ejecuta desde WSL tras compilar.
+
+```bash
+bash scripts/desplegar_xfb_ssh.sh 192.168.68.110 2
+```
+
+OpenSSH solicita la contraseña de root en la terminal si hace falta. El script comprueba el SHA-256 antes de reemplazar el binario, respalda env.txt y configura FETCH, VBO y PRESENTA en 1, REGION y PACK24 en 0 y XFB en el modo pedido. Para volver a la presentación habitual cambia el último argumento a 0 o ajusta `TUNA_SS_XFB=0` en env.txt y reinicia.
+
+Busca `[ss-xfb-inicio] modo=2 shader=1`. En `[ss-xfb]`, compara `aptas`, `directas` y `guardadas`. Si no hay copias aptas, la prueba permanece en el mismo paso. Compara los FPS de imágenes nuevas y p95 de `[ss-presenta]` con lotes e índices similares. Recorre dos zonas durante dos minutos cada una y comprueba bordes, pausas y fundidos.
+
 ### Caché de programas GLES
 
 Al abrir una caché válida y con permiso de escritura, `[ss-shaders] modo=anexar` indica que solo se guardarán programas nuevos. Las entradas truncadas u obsoletas provocan la reconstrucción con los programas aceptados por el controlador. El compilador publica el programa antes de escribir en disco. La ruta de compilación síncrona todavía puede tardar al encontrar un shader nuevo.
