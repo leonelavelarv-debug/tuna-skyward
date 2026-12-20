@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Resume y compara el rendimiento de uno o varios launcher.log de la RG35XX H.
+
+    python3 tools/rendimiento.py res100.log res75.log res50.log
+    python3 tools/rendimiento.py launcher.log --saltar 6
+
+Cada archivo es un arranque. Se usan las ventanas de 10 s del host (pantalla,
+renderizados, hilo principal, juego) y, si están, los bloques [ss-efb],
+[ss-render] y [ss-presenta]. Se descartan las primeras ventanas (compilación de
+shaders y carga) y las que tienen menos de 1 cuadro renderizado por segundo
+(pantallas de carga o negro). Todas las cifras son medianas por ventana.
+
+El primer archivo es la referencia. Si los arranques usan distinto TUNA_SS_RES
+(línea [ss-res-inicio]), se estima qué parte del tiempo de render depende del
+número de píxeles del EFB: si casi todo, el límite es la GPU y la memoria; si
+casi nada, la CPU (lotes, estado y controlador) o el propio juego.
+"""
+import argparse
+import re
+import statistics
+import sys
+
+NUM = r"([-+]?\d+(?:[.,]\d+)?)"
+
+PANTALLA = re.compile(r"pantalla " + NUM + r" fps, cuadros del juego grabados " + NUM +
+                      r"/s, renderizados " + NUM + r"/s, esperas al renderer " + NUM + r"/s")
+HILO = re.compile(r"hilo principal por vuelta: update " + NUM + r", render " + NUM +
+                  r" por cuadro nuevo \(máx " + NUM + r"\), presentar " + NUM + r", swap " + NUM)
+JUEGO = re.compile(r"juego por cuadro: GX \(intérprete \+ grabación\) " + NUM +
+                   r" ms; preparación del renderer " + NUM + r" ms")
+RES = re.compile(r"\[ss-res-inicio\] efb=(\d+)x(\d+) octavos=(\d+)")
+HOST_EFB = re.compile(r"host: pantalla \d+x\d+.*?, EFB (\d+)x(\d+)")
+EFB = re.compile(r"\[ss-efb\] .*?render_ms p50=" + NUM + r" p95=" + NUM)
+RENDER = re.compile(r"\[ss-render\] modo=\d+ n=(\d+) ms_cuadro color=" + NUM + r" z=" + NUM +
+                    r" xfb=" + NUM + r" formato=" + NUM + r" or=" + NUM + r" resto=" + NUM +
+                    r".*? lotes=(\d+)")
+PRESENTA = re.compile(r"\[ss-presenta\] .*? fps=" + NUM + r" .*?intervalos=(\d+) p95_ms=(\d+)")
+
+CAMPOS = (
+    ("pantalla", "pantalla (fps)"),
+    ("renderizados", "cuadros renderizados/s"),
+    ("grabados", "cuadros del juego/s"),
+    ("esperas", "esperas al renderer/s"),
+    ("render_ms", "render por cuadro (ms)"),
+    ("update_ms", "update (ms)"),
+    ("swap_ms", "swap (ms)"),
+    ("gx_ms", "juego: GX (ms)"),
+    ("prep_ms", "preparación (ms)"),
+    ("efb_p50", "[ss-efb] p50 (ms)"),
+    ("efb_p95", "[ss-efb] p95 (ms)"),
+    ("color", "[ss-render] copias color (ms)"),
+    ("z", "[ss-render] copias Z (ms)"),
+    ("xfb", "[ss-render] XFB (ms)"),
+    ("formato", "[ss-render] cambios de formato (ms)"),
+    ("or", "[ss-render] OR (ms)"),
+    ("resto", "[ss-render] dibujos y resto (ms)"),
+    ("lotes", "[ss-render] lotes por cuadro"),
+    ("presenta_fps", "[ss-presenta] imágenes nuevas/s"),
+    ("presenta_p95", "[ss-presenta] p95 intervalo (ms)"),
+)
+
+
+def _f(text):
+    return float(text.replace(",", "."))
+
+
+class Arranque:
+    def __init__(self, nombre):
+        self.nombre = nombre
+        self.efb = (640, 528)
+        self.octavos = 8
+        self.ventanas = []      # pantalla + hilo + juego
+        self.bloques = {}       # campo -> lista de valores de [ss-*]
+
+    def _anadir(self, campo, valor):
+        self.bloques.setdefault(campo, []).append(valor)
+
+    def leer(self, lineas):
+        actual = None
+        for linea in lineas:
+            m = PANTALLA.search(linea)
+            if m:
+                actual = dict(zip(("pantalla", "grabados", "renderizados", "esperas"), map(_f, m.groups())))
+                self.ventanas.append(actual)
+                continue
+            m = HILO.search(linea)
+            if m and actual is not None:
+                upd, ren, _, _, swap = map(_f, m.groups())
+                actual.update(update_ms=upd, render_ms=ren, swap_ms=swap)
+                continue
+            m = JUEGO.search(linea)
+            if m and actual is not None:
+                actual.update(gx_ms=_f(m.group(1)), prep_ms=_f(m.group(2)))
+                continue
+            m = RES.search(linea)
+            if m:
+                self.efb = (int(m.group(1)), int(m.group(2)))
+                self.octavos = int(m.group(3))
+                continue
+            m = HOST_EFB.search(linea)
+            if m and not RES.search(linea):
+                self.efb = (int(m.group(1)), int(m.group(2)))
+                if self.efb[0] < 640:
+                    self.octavos = max(1, round(self.efb[0] * 8 / 640))
+                continue
+            m = EFB.search(linea)
+            if m:
+                self._anadir("efb_p50", _f(m.group(1)))
+                self._anadir("efb_p95", _f(m.group(2)))
+                continue
+            m = RENDER.search(linea)
+            if m:
+                n = max(1, int(m.group(1)))
+                for campo, valor in zip(("color", "z", "xfb", "formato", "or", "resto"), m.groups()[1:7]):
+                    self._anadir(campo, _f(valor))
+                self._anadir("lotes", int(m.group(8)) / n)
+                continue
+            m = PRESENTA.search(linea)
+            if m and int(m.group(2)) > 0:
+                self._anadir("presenta_fps", _f(m.group(1)))
+                self._anadir("presenta_p95", float(m.group(3)))
+
+    def validas(self, saltar):
+        return [v for v in self.ventanas[saltar:] if v.get("renderizados", 0) >= 1.0 and "render_ms" in v]
+
+    def resumen(self, saltar, saltar_bloques):
+        vs = self.validas(saltar)
+        out = {"ventanas": len(vs)}
+        for campo in ("pantalla", "renderizados", "grabados", "esperas", "render_ms", "update_ms", "swap_ms",
+                      "gx_ms", "prep_ms"):
+            valores = [v[campo] for v in vs if campo in v]
+            if valores:
+                out[campo] = statistics.median(valores)
+        for campo, valores in self.bloques.items():
+            valores = valores[saltar_bloques:]
+            if valores:
+                out[campo] = statistics.median(valores)
+        return out
+
+
+def diagnostico(r):
+    """Qué limita los cuadros en un arranque, en una o dos frases."""
+    if not r.get("ventanas"):
+        return "sin ventanas válidas: juega más de un minuto fuera de las pantallas de carga"
+    fps = r.get("renderizados", 0)
+    render = r.get("render_ms", 0)
+    ocupado = fps * render / 1000.0
+    partes = ["el hilo de render pasa el %.0f %% del tiempo dibujando" % (100 * ocupado)]
+    if ocupado >= 0.8:
+        partes.append("es el límite: el juego espera al render" if r.get("esperas", 0) > 0 else "es el límite")
+    elif r.get("grabados", 0) <= fps * 1.05:
+        partes.append("el juego no entrega más cuadros: el límite está en el hilo del juego")
+    else:
+        partes.append("hay margen: revisa swap y presentación")
+    return "; ".join(partes)
+
+
+def fraccion_pixeles(ref, otro, q_ref, q_otro):
+    """Parte del render que escala con los píxeles: r = (1 - f) + f * q."""
+    if not ref.get("render_ms") or not otro.get("render_ms") or q_ref == q_otro:
+        return None
+    q = q_otro / q_ref
+    r = otro["render_ms"] / ref["render_ms"]
+    return (1.0 - r) / (1.0 - q)
+
+
+def _fmt(v):
+    return "-" if v is None else ("%.2f" % v if abs(v) < 100 else "%.1f" % v)
+
+
+def informe(arranques, saltar, saltar_bloques, salida=sys.stdout):
+    res = [a.resumen(saltar, saltar_bloques) for a in arranques]
+    ancho = max(34, *(len(a.nombre) + 2 for a in arranques))
+    col = max(14, *(len(a.nombre) + 2 for a in arranques))
+    p = lambda s="": print(s, file=salida)
+    p("%-*s" % (ancho, "") + "".join("%*s" % (col, a.nombre[-col + 1:]) for a in arranques))
+    p("%-*s" % (ancho, "EFB") + "".join("%*s" % (col, "%dx%d" % a.efb) for a in arranques))
+    p("%-*s" % (ancho, "ventanas de 10 s válidas") + "".join("%*d" % (col, r["ventanas"]) for r in res))
+    for campo, titulo in CAMPOS:
+        if not any(campo in r for r in res):
+            continue
+        fila = "%-*s" % (ancho, titulo)
+        for i, r in enumerate(res):
+            v = r.get(campo)
+            texto = _fmt(v)
+            if i and v is not None and res[0].get(campo):
+                texto += " (%+.0f%%)" % (100.0 * (v / res[0][campo] - 1))
+            fila += "%*s" % (col, texto)
+        p(fila)
+    p()
+    for a, r in zip(arranques, res):
+        p("%s: %s" % (a.nombre, diagnostico(r)))
+    q = [(a.efb[0] * a.efb[1]) for a in arranques]
+    for i in range(1, len(arranques)):
+        f = fraccion_pixeles(res[0], res[i], q[0], q[i])
+        if f is None:
+            continue
+        p()
+        p("%s frente a %s: el EFB tiene el %.0f %% de los píxeles y el render tarda el %.0f %%." % (
+            arranques[i].nombre, arranques[0].nombre, 100.0 * q[i] / q[0],
+            100.0 * res[i]["render_ms"] / res[0]["render_ms"]))
+        f = max(0.0, min(1.0, f))
+        p("  ≈ %.0f %% del render depende de los píxeles (GPU y memoria) y %.0f %% no (CPU, lotes, controlador)." % (
+            100 * f, 100 * (1 - f)))
+        if f >= 0.6:
+            p("  Siguiente paso: menos pasadas y menos tráfico por píxel (copias del EFB, cambios de formato, Z).")
+        elif f <= 0.3:
+            p("  Siguiente paso: menos lotes y cambios de estado por cuadro; la resolución apenas ayuda.")
+        else:
+            p("  Límite mixto: conviene atacar a la vez las pasadas del EFB y el número de lotes.")
+    return res
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("logs", nargs="+", help="launcher.log de cada arranque (el primero es la referencia)")
+    ap.add_argument("--saltar", type=int, default=3,
+                    help="ventanas de 10 s iniciales que se descartan (por defecto 3)")
+    ap.add_argument("--saltar-bloques", type=int, default=2,
+                    help="bloques [ss-*] iniciales que se descartan (por defecto 2)")
+    a = ap.parse_args(argv)
+    rutas = [r.replace("\\", "/") for r in a.logs]
+    cortos = [r.rsplit("/", 1)[-1] for r in rutas]
+    if len(set(cortos)) < len(cortos):      # varios launcher.log: usar la carpeta
+        cortos = ["/".join(r.rsplit("/", 2)[-2:]) for r in rutas]
+    arranques = []
+    for ruta, corto in zip(a.logs, cortos):
+        arr = Arranque(corto)
+        with open(ruta, encoding="utf-8", errors="replace") as fh:
+            arr.leer(fh)
+        arranques.append(arr)
+    informe(arranques, a.saltar, a.saltar_bloques)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

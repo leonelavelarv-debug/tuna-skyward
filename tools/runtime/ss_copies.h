@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include "port/port.h"
+#include "ss_postfx.h"
 
 namespace ss_copies {
 inline unsigned flags() {
@@ -33,11 +34,31 @@ bool direct(const Item& it,unsigned bits,int width,int height) {
     return (bits&4) && !(it.copyPixFmt&7) && y==456 && w==32 && h==32 && x<=608 && !(x%32);
 }
 
+// El shader de formato 4 entrega RGB sin reducción de precisión y alfa 1.
+// Limitar la prueba a las dos regiones observadas y al EFB sin escala.
+inline unsigned postMode() {
+    static const unsigned value=[] {
+        const char* v=std::getenv("TUNA_SS_POST");
+        return v && v[0]>='0' && v[0]<='2' && !v[1] ? unsigned(v[0]-'0') : 0u;
+    }();
+    return value;
+}
+template<class Item>
+bool largePost(const Item& it,int width,int height) {
+    const auto* c=it.copy;
+    if (width!=640 || height!=528 || (it.copyPixFmt&7)!=1 ||
+        (c[9]&(xfb|(1u<<9)|(1u<<15))) || (c[9]&0x78)!=0x40) return false;
+    const unsigned w=(c[2]&1023)+1;
+    return (c[1]&0xfffffu)==(58u<<10) && ((c[2]>>10)&1023)==339 &&
+           (w==600 || w==608);
+}
+
 struct Segment {
     unsigned draws=0,programs=0,triangles=0,last=0;
 };
 struct Trace {
     int64_t bound=0,ready=0,submitted=0;
+    bool postFx=false;
 };
 enum Action : uint8_t { Write, Dead, Reuse };
 
@@ -125,10 +146,20 @@ struct Stats {
     unsigned frames=0,dead=0,reused=0,grouped=0,issued=0,overflow=0;
     int64_t planning=0;
     unsigned tiles=0,post=0,keptState=0;
+    unsigned large600=0,large608=0,largeBlits=0;
+    int64_t largeTime=0;
+    bool alternate=false;
+    bool postBlit() const {
+        return postMode()==1 || (postMode()==2 && alternate);
+    }
     template<class Item>
     void record(unsigned ordinal,const Item& it,int64_t start,int64_t ns,
-                const Segment& seg,const Trace& trace,bool blit) {
-        if (blit) {
+                const Segment& seg,const Trace& trace,bool blit,bool large=false) {
+        if (large) {
+            ++((it.copy[2]&1023)==599 ? large600 : large608);
+            largeBlits+=unsigned(blit);
+            largeTime+=ns;
+        } else if (blit) {
             if (it.copyPixFmt&7) ++post; else ++tiles;
         }
         ++issued;
@@ -161,6 +192,13 @@ struct Stats {
                  flags(),frames,issued,dead,reused,grouped,planning/(1e6*frames),overflow);
         port_log("[ss-lotes] modo=%u n=%u blit32=%u blit152=%u estado_conservado=%u",
                  batches(),frames,tiles,post,keptState);
+        port_log("[ss-post] modo=%u ruta=%u n=%u w600=%u w608=%u blits=%u cuadro_ms=%.3f",
+                 postMode(),unsigned(postBlit()),frames,large600,large608,largeBlits,largeTime/(1e6*frames));
+        // Cambiar solo al cerrar un bloque con trabajo. Los menús sin
+        // posprocesado no consumen una fase de la comparación.
+        if (postMode()==2 && (large600 || large608)) alternate=!alternate;
+        large600=large608=largeBlits=0;
+        largeTime=0;
         for (unsigned rank=1;rank<=3;++rank) {
             auto* r=std::max_element(rows,rows+256,[](const Row& a,const Row& b){return a.sum<b.sum;});
             if (!r->count || !r->sum) break;

@@ -329,7 +329,44 @@ GX_ALPHA_EDITS = (
      """        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, depthOnly);
     }
     const auto ssElapsed = port_host_time_ns() - ssStart;
+    if (ssRecords) {
+        ++ss_record::window.frames;
+        ss_record::window.renderNs+=ssElapsed;
+    }
+    if (ss_postfx::test.mode) {
+        auto& totals=ss_postfx::test.counts;
+        ++totals.frames;
+        totals.render+=ssElapsed;
+        totals.draws+=ss_render::profile.draws-ssFirstDraw;
+    }
+    if (ss_pack24::trial.mode) {
+        auto& c=ss_pack24::trial.counts;
+        ++c.frames;
+        c.render+=ssElapsed;
+        c.batches+=ss_render::profile.draws-ssFirstDraw;
+        c.indices+=this->cur->indices.size();
+    }
+    if (regionTest.mode) {
+        auto& c=regionTest.counts;
+        ++c.frames;
+        c.render+=ssElapsed;
+        c.batches+=ss_render::profile.draws-ssFirstDraw;
+        c.indices+=this->cur->indices.size();
+    }
+    ss_vbo::trial.note(this->cur->ssVbo,ssElapsed,ss_render::profile.draws-ssFirstDraw,
+                       this->cur->indices.size());
+    if (ss_z2::trial.mode) {
+        auto& stats=ss_z2::trial.counts;
+        ++stats.frames;
+        if (ssMenu.twoDepth) {
+            ++stats.matched;
+            stats.groups+=ss_menu::rowStats.groups-ssFirstGroup;
+            stats.renderNs+=ssElapsed;
+            stats.draws+=ss_render::profile.draws-ssFirstDraw;
+        }
+    }
     ssMenu.finish();
+    ss_menu::rowStats.finish();
     ss_copies::stats.finish();
     ss_efb::stats.finish(ssElapsed, ssPool.bytes);
     ss_render::profile.finish(ssElapsed, this->cur->indices.size(), this->cur->ssSmall);
@@ -423,11 +460,40 @@ GX_ALPHA_EDITS = (
      "static const char* kTunaSSReinterpretFs = R\"(#version 320 es\n"
      "precision highp float;\n"
      "precision highp int;  // 24 bits por píxel: mediump (16 bits en la Mali) no alcanza\n"
-     "uniform highp sampler2D s_src;\n"
-     "uniform int u_to6;\n"
-     "out vec4 o;\n"
-     "void main() {\n"
-     "    vec4 c = texelFetch(s_src, ivec2(gl_FragCoord.xy), 0);\n"
+     """uniform int u_to6;
+#ifdef SS_EXT
+layout(location=0) inout highp vec4 o;
+#else
+layout(location=0) out highp vec4 o;
+#ifndef SS_ARM
+uniform highp sampler2D s_src;
+#endif
+#endif
+void main() {
+#ifdef SS_EXT
+    vec4 c = o;
+#elif defined(SS_ARM)
+    vec4 c = gl_LastFragColorARM;
+#else
+    vec4 c = texelFetch(s_src, ivec2(gl_FragCoord.xy), 0);
+#endif
+"""
+     """#ifdef SS_PACK24
+    // packUnorm4x8 pone el primer canal en los ocho bits bajos.
+    // Conservar los seis bits altos de cada byte y replicar los dos de arriba.
+    if (u_to6 != 0) {
+        uint rgb = packUnorm4x8(c.bgra);
+        uint q = ((rgb >> 16) & 0xfcu) | ((rgb >> 2) & 0xfc00u) |
+                 ((rgb << 12) & 0xfc0000u) | (rgb << 26);
+        o = unpackUnorm4x8(q | ((q >> 6) & 0x03030303u));
+    } else {
+        uint q = packUnorm4x8(c);
+        uint rgb = ((q & 0xfcu) << 16) | ((q & 0xfc00u) << 2) |
+                   ((q & 0xfc0000u) >> 12) | (q >> 26);
+        o = unpackUnorm4x8(rgb | 0xff000000u).bgra;
+    }
+#else
+"""
      "    if (u_to6 != 0) {\n"
      "        uvec3 b = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));\n"
      "        uint v = (b.r << 16) | (b.g << 8) | b.b;\n"
@@ -438,6 +504,7 @@ GX_ALPHA_EDITS = (
      "        uint v = (s.r << 18) | (s.g << 12) | (s.b << 6) | s.a;\n"
      "        o = vec4(float(v >> 16), float((v >> 8) & 255u), float(v & 255u), 255.0) / 255.0;\n"
      "    }\n"
+     "#endif\n"
      "}\n"
      ")\";\n"
      "static GLuint sTunaSSReinterpretProg = 0, sTunaSSReinterpretTex = 0, sTunaSSReinterpretFbo = 0;\n"
@@ -455,6 +522,12 @@ GX_ALPHA_EDITS = (
      "        if (sTunaSSReinterpretProg) sTunaSSReinterpretTo6 = glGetUniformLocation(sTunaSSReinterpretProg, \"u_to6\");\n"
      "        port_log(\"tuna-skyward: reinterpretación del EFB RGB8 <-> RGBA6 %s\", sTunaSSReinterpretProg ? \"lista\" : \"NO disponible\");\n"
      "    }\n", "programa de reinterpretación"),
+    ("    glGenVertexArrays(1, &copyVao);",
+     """    glGenVertexArrays(1, &copyVao);
+    if (sTunaSSReinterpretProg)
+        ss_efb::fetch.init(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);
+    ss_efb::initPack(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);""",
+     "comprobar lectura del framebuffer al arrancar"),
     ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
      "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
      "// se leen de otra forma. El shader de arriba lee el color anterior y escribe el nuevo.\n"
@@ -481,11 +554,15 @@ GX_ALPHA_EDITS = (
      "        sTunaSSReinterpretH = t.height;\n"
      "    }\n"
      "}\n\n"
-     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6) {\n"
+     "static void TunaSSReinterpretEfb(EfbTarget& t, GLuint vao, bool to6, bool flat=true, const ss_region::Box* region=nullptr) {\n"
      "    if (!sTunaSSReinterpretProg) return;\n"
-     "    TunaSSPrepareScratch(t);\n"
+     "    const bool direct=ss_efb::fetch.select(flat);\n"
+     "    if (!direct) TunaSSPrepareScratch(t);\n"
      "    glDisable(GL_SCISSOR_TEST);\n"
-     """    if (ss_efb::mode() & 1) {
+     """    if (direct) {
+        // El fragmento lee su propio píxel. Mantener intacto el destino.
+        glBindFramebuffer(GL_FRAMEBUFFER,t.fbo);
+    } else if (ss_efb::mode() & 1) {
         // El nombre del FBO identifica el EFB entre cuadros. Solo cambia el color,
         // sin tocar profundidad ni stencil. El shader cubre todo el nuevo destino.
         glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
@@ -508,13 +585,44 @@ GX_ALPHA_EDITS = (
      "    const GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);\n"
      "    glDisable(GL_STENCIL_TEST);\n"
      "    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);\n"
-     "    glUseProgram(sTunaSSReinterpretProg);\n"
-     "    glUniform1i(sTunaSSReinterpretTo6, to6 ? 1 : 0);\n"
-     "    glActiveTexture(GL_TEXTURE0);\n"
-     "    glBindTexture(GL_TEXTURE_2D, sTunaSSReinterpretTex);\n"
-     "    glBindSampler(0, 0);\n"
-     "    glBindVertexArray(vao);\n"
-     "    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);\n"
+     """    if (direct) {
+        auto& test=ss_pack24::trial;
+        const bool packed=test.active() && ss_efb::packedFetch.program;
+        if (test.mode) {
+            if (to6) ++test.counts.to6;
+            else ++test.counts.from6;
+            test.counts.packed+=packed;
+        }
+        const auto& shader=packed ? ss_efb::packedFetch : ss_efb::fetch;
+        glUseProgram(shader.program);
+        glUniform1i(shader.to6,to6 ? 1 : 0);
+    } else {
+        glUseProgram(sTunaSSReinterpretProg);
+        glUniform1i(sTunaSSReinterpretTo6,to6 ? 1 : 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,sTunaSSReinterpretTex);
+        glBindSampler(0,0);
+    }
+"""
+     """    const bool clip=direct && region && region->valid();
+    if (clip) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(region->left,t.height-region->bottom,region->width(),region->height());
+    }
+    glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (clip) {
+        glDisable(GL_SCISSOR_TEST);
+        if (!to6) {
+            // El ciclo conserva los 24 bits RGB fuera de la región. La
+            // conversión completa también deja el alfa físico en 255.
+            constexpr GLfloat white[4]={1,1,1,1};
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_TRUE);
+            glClearBufferfv(GL_COLOR,0,white);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        }
+    }
+"""
      "    if (stencil) glEnable(GL_STENCIL_TEST);\n"
      "    if (sTunaSSReinterprets++ < 4) port_log(\"tuna-skyward: EFB reinterpretado a %s\", to6 ? \"RGBA6\" : \"RGB8\");\n"
      "}\n\n"
@@ -527,7 +635,22 @@ GX_ALPHA_EDITS = (
      "            if (pf <= 1) {\n"
      "                if (sTunaSSEfbPf >= 0 && sTunaSSEfbPf <= 1 && pf != sTunaSSEfbPf) {\n"
      "                    const auto ssFmtStart = port_host_time_ns();\n"
-     "                    TunaSSReinterpretEfb(efb, copyVao, pf == 1);\n"
+     """                    if (regionTest.mode) ++regionTest.counts.changes;
+                    if (pf==1 && ssCanClip && !ssInRow) {
+                        auto bounds=ss_region::bounds(items,ssIndex,IT_DRAW,IT_COPY,GL_TRIANGLES);
+                        if (bounds.valid()) {
+                            ++regionTest.counts.pairs;
+                            if (regionTest.active()) {
+                                ssRegion=bounds;
+                                ++regionTest.counts.clipped;
+                                regionTest.counts.saved+=2u*(640*528-bounds.width()*bounds.height());
+                            }
+                        }
+                    }
+                    TunaSSReinterpretEfb(efb,copyVao,pf==1,ssFlat && !gTunaDebugView,
+                                         ssRegion.valid() ? &ssRegion : nullptr);
+                    if (!pf) ssRegion={};
+"""
      "                    ss_render::profile.add(ss_render::Repack,ssFmtStart);\n"
      "                    glBindFramebuffer(GL_FRAMEBUFFER, cur->fbo);\n"
      "                    lastProgram = ~0u;\n"
@@ -589,6 +712,16 @@ GX_SHADER_EDITS = {
         ("    uint32_t efbHasAlpha;\n", "    uint32_t efbHasAlpha;\n    uint32_t logicOr8;\n", "clave OR RGB8"),
     ),
     "gl_shadergen.cpp": (
+        ('#include "gl_shadergen.h"', '#include "gl_shadergen.h"\n#include "ss_record.h"', "registro de lote"),
+        (r'    o.w("  uint rb = vtxRec[u_firstOrdinal + uint(gl_VertexID)] * %uu;\n", (unsigned)kRecWords);',
+         r"""    if (gVsDataTextures && ss_record::mode()) {
+        o.w("  uint ssRecord;\n");
+        o.w("  if ((u_firstOrdinal & 0x80000000u) != 0u) ssRecord = u_firstOrdinal & 0x7fffffffu;\n");
+        o.w("  else ssRecord = vtxRec[u_firstOrdinal + uint(gl_VertexID)];\n");
+        o.w("  uint rb = ssRecord * %uu;\n", (unsigned)kRecWords);
+    } else {
+        o.w("  uint rb = vtxRec[u_firstOrdinal + uint(gl_VertexID)] * %uu;\n", (unsigned)kRecWords);
+    }""", "índice de registro por uniforme"),
         ("    u.efbHasAlpha = pixFmt == 1;", """    // BP 41: lógica activa, sin blend ni resta, GX_LO_OR y escritura de RGB.
     u.logicOr8 = pixFmt == 0 && (bp[0x41] & 0xF80Bu) == 0x700Au;
     u.efbHasAlpha = pixFmt == 1;""", "modo OR RGB8"),
@@ -724,6 +857,79 @@ GX_TEX_EDITS = {
                 }""", "consulta de texturas"),
     ),
     "gl_renderer.cpp": (
+        ("    struct FrameBuffers {", "    struct FrameBuffers {\n        ss_vbo::Slot ssSlot;", "rangos por VBO"),
+        ("    put(0, GL_ARRAY_BUFFER, f.verts.data(), f.verts.size() * 4);",
+         """    auto& vsample=p.ssVbo;
+    vsample={};
+    vsample.route=ss_vbo::trial.request.load();
+    const auto vstart=vsample.route ? port_host_time_ns() : 0;
+    vsample.bytes=f.verts.size()*4;
+    vsample.packed=vsample.route==2 && fb.ssSlot.upload(p.items,IT_DRAW,f.ssIndices,
+        f.verts.data(),f.verts.size(),fb.buf[0],fb.cap[0],vsample);
+    if (!vsample.packed) {
+        fb.ssSlot.clear();
+        put(0, GL_ARRAY_BUFFER, f.verts.data(), f.verts.size() * 4);
+    }
+    if (vsample.route) vsample.ns=port_host_time_ns()-vstart;""", "subida parcial de las mallas inmutables"),
+        ("(GLintptr)it.firstWord * 4,", "(GLintptr)(this->cur->ssVbo.packed ? it.ssWord : it.firstWord) * 4,", "posición física de los vértices"),
+        ("    std::mutex progLock;", "    std::mutex progLock;\n    std::mutex ssCacheWrite;", "candado de caché de shaders"),
+        ('''    FILE* in = fopen(sShaderCachePath.c_str(), "rb");''',
+         '''    FILE* in = fopen(sShaderCachePath.c_str(), "r+b");
+    const bool ssWritable = in != nullptr;
+    if (!in) in = fopen(sShaderCachePath.c_str(), "rb");
+    bool ssComplete = false;''', "abrir caché de programas"),
+        ('''                if (fread(hdr, 4, 3, in) != 3 || hdr[0] != sizeof(ShaderUid) || hdr[2] > (64u << 20)) break;''',
+         '''                const size_t ssRead = fread(hdr, 1, sizeof(hdr), in);
+                if (!ssRead && feof(in) && !ferror(in)) {
+                    ssComplete = true;
+                    break;
+                }
+                if (ssRead != sizeof(hdr) || hdr[0] != sizeof(ShaderUid) ||
+                    !hdr[2] || hdr[2] > (64u << 20)) break;''', "distinguir fin y registro truncado"),
+        ('''        fclose(in);
+    }
+    // Rewrite the cache with the entries that loaded; new programs are
+    // appended as they are built.''',
+         '''        // No reserializar programas ya verificados. Si la lectura
+        // falla, preservar el archivo para el siguiente inicio.
+        const bool ssClean = ssComplete && !stale && loaded == programs.size();
+        if (ssClean || !ssWritable || ferror(in)) {
+            if (ssClean && ssWritable && fseek(in, 0, SEEK_END) == 0) cacheOut = in;
+            else fclose(in);
+            port_log("gl: shader cache %s: %zu programs loaded, %zu stale", sShaderCachePath.c_str(), loaded, stale);
+            port_log("[ss-shaders] modo=%s precargados=%zu", cacheOut ? "anexar" : "solo-lectura", loaded);
+            return;
+        }
+        fclose(in);
+    }
+    // Caché ausente, incompleta o con entradas obsoletas: reconstruir
+    // usando solo los binarios que sí fueron aceptados por el controlador.''', "anexar sin reescribir shaders válidos"),
+        ('''    u32 hdr[3] = {(u32)sizeof(ShaderUid), (u32)format, (u32)got};''',
+         '''    if (got <= 0 || got > len) return;
+    u32 hdr[3] = {(u32)sizeof(ShaderUid), (u32)format, (u32)got};''', "descartar binario vacío"),
+        ('''    fwrite(hdr, 4, 3, cacheOut);''',
+         '''    std::lock_guard<std::mutex> ssGuard(ssCacheWrite);
+    fwrite(hdr, 4, 3, cacheOut);''', "serializar las entradas de caché"),
+        ('''            std::lock_guard<std::mutex> lock(progLock);
+            programs[uid] = prog;
+            pendingPrograms.erase(uid);
+            storeBinary(uid, prog);''',
+         '''            {
+                std::lock_guard<std::mutex> lock(progLock);
+                programs[uid] = prog;
+                pendingPrograms.erase(uid);
+            }
+            storeBinary(uid, prog);''', "publicar antes de guardar el programa asíncrono"),
+        ('''    std::lock_guard<std::mutex> lock(progLock);
+    programs[uid] = prog;
+    pendingPrograms.erase(uid);
+    storeBinary(uid, prog);''',
+         '''    {
+        std::lock_guard<std::mutex> lock(progLock);
+        programs[uid] = prog;
+        pendingPrograms.erase(uid);
+    }
+    storeBinary(uid, prog);''', "no retener la tabla durante la escritura síncrona"),
         ("    if (a.uid != b.uid || a.prim != b.prim", """    if (a.copyPixFmt!=b.copyPixFmt) return false;
     if (a.uid != b.uid || a.prim != b.prim""", "separar formatos del EFB"),
         ("a.depthWrite != b.depthWrite", "((a.depthTest || !(ss_copies::batches()&1)) && a.depthWrite != b.depthWrite)", "profundidad inactiva"),
@@ -742,7 +948,13 @@ GX_TEX_EDITS = {
          """    } else if (!ssCached) {
         bool half = (ctrl >> 9) & 1;""", "conservar el borrado en aciertos del menú"),
         ("        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, color);  // the copy covers it",
-         "        ssMenu.invalidate(GL_FRAMEBUFFER,color,ssMeasure,ssNoInvalidate,ssBind,ssTrace ? ssTrace->bound : 0);", "destino completo de menú"),
+         """        ssMenu.invalidate(GL_FRAMEBUFFER,color,ssMeasure,ssNoInvalidate,ssBind,ssTrace ? ssTrace->bound : 0);
+        if (ssTrace && ssTrace->postFx) {
+            auto& totals=ss_postfx::test.counts;
+            totals.hint+=port_host_time_ns()-ssTrace->bound;
+            ++totals.copies;
+            totals.saved+=unsigned(ssNoInvalidate);
+        }""", "destino completo de menú"),
         ("struct CopyTex {", "struct CopyTex {\n    GLenum format = GL_RGBA8;", "tipo de destino EFB"),
         ("    CopyTex& copyTex(u64 key, int w, int h);",
          "    GLint ssPairLoc=-1;\n    CopyTex& copyTex(u64 key, int w, int h, GLenum format=GL_RGBA8);", "firma de copias"),
@@ -754,7 +966,12 @@ GX_TEX_EDITS = {
         ("        CopyTex& dst = copyTex(copyKey(copySlot, (cp[3] & 0xFFFFFF) << 5), dw, dh);", "", "posponer hasta conocer los canales"),
         ("        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);",
          """        const bool compact=(ss_render::flags() & 1) && !dumpingCopies && !vr;
-        const GLenum format=ssDirect && !(it.copyPixFmt&7) ? ss_render::opaque :
+        // En A/B conservar el mismo almacenamiento en ambas fases para
+        // que cambiar de ruta no recicle el FBO. El blit lee alfa como 1.
+        const bool postOpaque=mode==1 && (ssDirect ||
+            (ss_copies::postMode()==2 && !vr && !dumpingCopies &&
+             ss_copies::largePost(it,src.width,src.height)));
+        const GLenum format=(postOpaque || (ssDirect && !(it.copyPixFmt&7))) ? ss_render::opaque :
                             (compact ? ss_render::format(mode) : GLenum(GL_RGBA8));
         if (ssDirect) glActiveTexture(GL_TEXTURE0);
         CopyTex& dst=copyTex(copyKey(copySlot,(cp[3]&0xFFFFFF)<<5),dw,dh,format);
@@ -786,9 +1003,9 @@ GX_TEX_EDITS = {
         ("        glBindTexture(GL_TEXTURE_2D, src.depth);",
          "        glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);", "solo origen color"),
         ("    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr);",
-         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr, bool ssCached=false, bool ssNoInvalidate=false);", "firma de grupo"),
+         "    void doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped=false, bool ssDirect=false, ss_copies::Trace* ssTrace=nullptr, bool ssCached=false, bool ssNoInvalidate=false, bool ssLateClear=false);", "firma de grupo"),
         ("void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr) {",
-         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace, bool ssCached, bool ssNoInvalidate) {", "grupo de color"),
+         "void Renderer::Impl::doCopy(const Item& it, EfbTarget& src, Renderer& r, bool vr, bool ssGrouped, bool ssDirect, ss_copies::Trace* ssTrace, bool ssCached, bool ssNoInvalidate, bool ssLateClear) {", "grupo de color"),
         ("""        glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -814,10 +1031,33 @@ GX_TEX_EDITS = {
          """        // copyTex puede haber cambiado la textura activa al crear el destino.
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, compact && !zcopy ? src.color : src.depth);""", "restaurar ambas fuentes"),
+        ("    if (clear) {", "    if (clear && !ssLateClear) {", "aplazar borrado de la fila"),
+        ("    for (const Item& it : items) {",
+         """    auto& regionTest=ss_region::trial;
+    ss_region::Box ssRegion;
+    const bool ssCanClip=regionTest.mode && ssFlat && !gTunaDebugView &&
+                         efb.width==640 && efb.height==528 && ss_efb::fetch.enabled() &&
+                         (ss_efb::mode()&1) && sTunaSSReinterpretProg;
+    ss_menu::Row ssRow;
+    if (ssMenu.wide) ++ss_menu::rowStats.eligible;
+    const bool ssRows=ssMenu.wide && ss_menu::rowStats.active();
+    for (size_t ssIndex=0;ssIndex<items.size();++ssIndex) {
+        if (ssRows && ssIndex>=ssRow.end && ss_menu::Cache::tile(items[ssIndex])) {
+            if (ssIndex && items[ssIndex-1].type==IT_DRAW)
+                ssRow.plan(*this->cur,ssIndex,ssOrdinal,ssPlan);
+            else ++ss_menu::rowStats.plan.noDraw;
+        }
+        const bool ssInRow=ssIndex<ssRow.end;
+        const Item& it=ssInRow ? *ssRow.order[ssIndex-ssRow.begin] : items[ssIndex];""",
+         "orden de la fila independiente"),
         ("    int stopAfter = gDebugStopAfterDraws;",
          """    int stopAfter = gDebugStopAfterDraws;
     static const bool noCopies = debugEnv("PETARI_NOCOPY") != nullptr;
     const bool ssFlat=!eye && !dumpingCopies && !noCopies && stopAfter<0 && hudMode==HudMode::Inline;
+    const auto ssFirstDraw=ss_render::profile.draws;
+    const auto ssFirstGroup=ss_menu::rowStats.groups;
+    const bool ssRecords=gVsDataTextures && ss_record::mode();
+    const bool ssUniform=ssRecords && ssFlat && !gTunaDebugView && ss_record::window.active();
     const unsigned ssMode=ssFlat ? ss_copies::flags() : 0;
     const unsigned ssBatches=ssFlat ? ss_copies::batches() : 0;
     const auto ssMenuStart=port_host_time_ns();
@@ -841,16 +1081,18 @@ GX_TEX_EDITS = {
                              ((it.copyPixFmt&7)==3 ? ss_render::Depth : ss_render::Color);
             const auto action=ssPlan.at(ssOrdinal++);
             bool cached=false,noInvalidate=false;
-            if (action==ss_copies::Write && ssMenu.active && ss_menu::Cache::tile(it)) {
+            if (action==ss_copies::Write && (ssMenu.active || ssMenu.probe.active) && ss_menu::Cache::tile(it)) {
                 const auto begin=port_host_time_ns();
                 const u32 addr=(it.copy[3]&ss_copies::mask)<<5;
                 if (!isKeptEfbCopy(addr)) {
-                    if (ssMenu.active&2) {
+                    if (ssMenu.probe.active) ssMenu.observe(*this->cur,it);
+                    else if (ssMenu.active&2) {
                         auto found=copies.find(copyKey(copySlot,addr));
                         const bool live=found!=copies.end() && found->second.tex &&
                             found->second.w==32 && found->second.h==32 &&
                             found->second.format==((ssBatches&4) ? ss_render::opaque : GLenum(GL_RGBA8));
                         cached=ssMenu.reuse(*this->cur,it,live);
+                        if (cached && ssMenu.twoDepth) ++ss_z2::trial.counts.hits;
                         if (cached) found->second.frame=this->cur->number;
                     }
                     noInvalidate=!cached && (ssMenu.active&1);
@@ -859,36 +1101,59 @@ GX_TEX_EDITS = {
                 ssMenu.cost+=port_host_time_ns()-begin;
             }
             const auto ssCopyStart=port_host_time_ns();
-            const Item* next=&it+1;
-            const bool adjacent=next!=items.data()+items.size() && next->type==IT_COPY &&
-                                next->copyPixFmt==it.copyPixFmt;
-            const bool direct=!cached && action==ss_copies::Write && ss_copies::direct(it,ssBatches,cur->width,cur->height);
+            const bool rowEnd=ssInRow && ssIndex+1==ssRow.end;
+            const Item* next=ssInRow && !rowEnd ? ssRow.order[ssIndex+1-ssRow.begin] : &it+1;
+            const bool adjacent=!rowEnd && next!=items.data()+items.size() && next->type==IT_COPY &&
+                                (ssInRow || next->copyPixFmt==it.copyPixFmt);
+            const bool large=ssFlat && !gTunaDebugView && ss_copies::largePost(it,cur->width,cur->height);
+            const bool direct=!cached && action==ss_copies::Write &&
+                ((large && ss_copies::stats.postBlit()) || ss_copies::direct(it,ssBatches,cur->width,cur->height));
             ss_copies::Trace trace;
             const bool group=!direct && ssGroupNext==&it && phase==ss_render::Color;
             ssGroupNext=nullptr;
             if (cached) {
-                // El color ya está en su destino. Las escrituras del juego y el
-                // borrado de color/Z siguen ocurriendo en el mismo orden.
-                if (it.copy[9]&ss_copies::clear) doCopy(it,*cur,r,false,false,false,nullptr,true);
+                // El color ya está en su destino. Dentro de una fila se
+                // conserva el borrado de color/Z para el final del grupo.
+                if (!ssInRow && (it.copy[9]&ss_copies::clear)) doCopy(it,*cur,r,false,false,false,nullptr,true);
             } else if (action==ss_copies::Write) {
-                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr,false,noInvalidate);
+                if (ss_postfx::test.mode && ssFlat && !gTunaDebugView && !direct &&
+                    !noInvalidate && phase==ss_render::Color &&
+                    ss_postfx::eligible(it,cur->width,cur->height)) {
+                    trace.postFx=true;
+                    noInvalidate=ss_postfx::test.active();
+                }
+                doCopy(it,*cur,r,eye!=nullptr,group,direct,phase==ss_render::Color ? &trace : nullptr,false,noInvalidate,ssInRow);
+                if (ssInRow) ++ss_menu::rowStats.issued;
                 if (group) ++ss_copies::stats.grouped;
-                if (!direct && (ssMode&4) && adjacent && phase==ss_render::Color && !(it.copy[9]&ss_copies::clear))
+                if (!direct && (ssMode&4) && adjacent && phase==ss_render::Color && (ssInRow || !(it.copy[9]&ss_copies::clear)))
                     ssGroupNext=next;
             } else if (action==ss_copies::Dead) ++ss_copies::stats.dead;
             else ++ss_copies::stats.reused;
             // Incluso al omitir la última copia del grupo se debe restaurar el EFB.
-            if ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies && adjacent)
+            if (rowEnd) {
+                glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
+                for (unsigned j=0;j<ssRow.count;++j) {
+                    const Item& pending=*ssRow.pending[j];
+                    if (!(pending.copy[9]&ss_copies::clear)) continue;
+                    doCopy(pending,*cur,r,false,false,false,nullptr,true);
+                    ++ss_menu::rowStats.clears;
+                }
+            } else if (ssInRow || ((ss_render::flags()&2) && !eye && !noCopies && !dumpingCopies && adjacent))
                 ++ss_render::profile.joins;
             else if ((ssMode&4) && (it.copy[9]&ss_copies::clear))
                 ++ss_render::profile.joins; // doCopy ya restauró el EFB para el borrado
             else glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
             if (!cached && action==ss_copies::Write) {
                 const auto ns=port_host_time_ns()-ssCopyStart;
+                if (trace.postFx) {
+                    auto& totals=ss_postfx::test.counts;
+                    totals.bind+=trace.bound-ssCopyStart;
+                    totals.total+=ns;
+                }
                 ss_render::profile.ns[phase]+=ns;
                 ++ss_render::profile.calls[phase];
                 if (phase==ss_render::Color)
-                    ss_copies::stats.record(ssOrdinal,it,ssCopyStart,ns,ssSegment,trace,direct);
+                    ss_copies::stats.record(ssOrdinal,it,ssCopyStart,ns,ssSegment,trace,direct,large);
             }
             ssSegment={};
             if (direct && (ssBatches&1)) {
@@ -902,7 +1167,7 @@ GX_TEX_EDITS = {
                 ++ss_copies::stats.keptState;
                 continue;
             }""", "agrupar copias EFB"),
-        ("    std::vector<u32> indices;", "    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
+        ("    std::vector<u32> indices;", "    ss_vbo::Sample ssVbo;\n    bool ssSmall=false;\n    std::vector<u32> indices;", "ancho de índice"),
         ("    put(2, GL_ELEMENT_ARRAY_BUFFER, p.indices.data(), p.indices.size() * 4);",
          """    static thread_local std::vector<uint16_t> ssShort;
     p.ssSmall=(ss_render::flags()&4) && ss_render::pack(p.indices,ssShort);
@@ -924,18 +1189,32 @@ GX_TEX_EDITS = {
          """            u32 prim = c[0], flags = c[1], first = c[2], count = c[3];
             c += 4;
             const ss_mesh::Indices* ssIdx = nullptr;
+            u32 ssKey = 0;
             if (prim == ss_mesh::triangles) {
                 if (c == end || *c >= f.ssIndices.size()) { c = end; break; }
+                ssKey = *c + 1;
                 ssIdx = f.ssIndices[*c++].get();
                 prim = 0x90;
             }""", "leer índices inmutables"),
+        ("    u32 idxOffset, idxCount;", "    u32 idxOffset, idxCount;\n    u32 ssRecord, ssMesh, ssWord;", "registro compartido del lote"),
+        ("                    it.firstOrdinal = ordinal;", "                    it.firstOrdinal = ordinal;\n                    it.ssRecord = lastDrawRec;", "lote separado del mismo estado"),
+        ("                it.firstOrdinal = firstOrdinal;", "                it.firstOrdinal = firstOrdinal;\n                it.ssRecord = rec;", "primer registro del lote"),
+        ("        glUniform1ui(ordinalLoc, it.firstOrdinal);",
+         """        u32 ssArgument=it.firstOrdinal;
+        if (ssRecords && ordinalLoc>=0)
+            ssArgument=ss_record::window.uniform(it.firstOrdinal,it.ssRecord,it.idxCount,ssUniform);
+        glUniform1ui(ordinalLoc, ssArgument);""", "registro directo del lote"),
         ("                appendIndices(kind, ordinal - b->firstOrdinal, count);",
-         """                if (ssIdx) ss_mesh::append(indices, ordinal - b->firstOrdinal, *ssIdx);
+         """                if (!b->draws) b->ssMesh=ssKey;
+                if (b->ssRecord!=lastDrawRec) b->ssRecord=ss_record::mixed;
+                if (ssIdx) ss_mesh::append(indices, ordinal - b->firstOrdinal, *ssIdx);
                 else appendIndices(kind, ordinal - b->firstOrdinal, count);""", "malla del mismo estado"),
         ("            appendIndices(kind, firstOrdinal - b->firstOrdinal, count);",
-         """            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
+         """            if (!b->draws) b->ssMesh=ssKey;
+            if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
+            if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo_gles.h"\n#include "ss_region.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -952,6 +1231,262 @@ GX_TEX_EDITS = {
 GX_CMAKE_RX = re.compile(r'set\(TUNA_GX_DIR "\$\{CMAKE_CURRENT_LIST_DIR\}/\.\./\.\./tuna_gx" CACHE PATH\s*\n\s*"[^"\n]*"\)')
 GX_CMAKE_NEW = ('set(TUNA_GX_DIR "${CMAKE_CURRENT_LIST_DIR}/../tuna_gx" CACHE PATH\n'
                 '    "tuna-skyward: copia propia de tuna_gx dentro del runtime del juego" FORCE)')
+
+
+# Esta prueba es opcional. Una variante de host.cpp no debe desactivar el resto de GX.
+PRESENT_EDITS = {
+    "gl_renderer.cpp": (
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_xfb.h"'),
+        ('    ss_menu::Cache ssMenu;', '''    ss_menu::Cache ssMenu;
+    Item ssPendingXfb{};'''),
+        ('void Renderer::destroyTarget(EfbTarget& t) {', '''void Renderer::destroyTarget(EfbTarget& t) {
+    if (ss_xfb::view.tex==t.color) ss_xfb::view={};'''),
+        ('        if (!vr) {', '        if (!vr && !ssCached) {'),
+        ('    // Start of frame: the EFB is cleared', '''    auto& ssXfb=ss_xfb::trial;
+    auto& ssView=ss_xfb::view;
+    if (ssView.tex) {
+        // Un cuadro grabado puede terminar antes de GXCopyDisp. Guardar
+        // la imagen anterior si falta su reemplazo, antes de tocar el EFB.
+        bool replace=false;
+        if (!eye && !dumpingCopies && !gTunaDebugView && gDebugStopAfterDraws<0 &&
+            hudMode==HudMode::Inline && ssView.fbo==efb.fbo) {
+            for (auto i=items.rbegin();i!=items.rend();++i) {
+                if (i->type==IT_COPY && (i->copy[9]&ss_copies::xfb)) {
+                    replace=true;
+                    break;
+                }
+            }
+        }
+        EfbTarget previous{};
+        previous.fbo=ssView.fbo;
+        previous.color=ssView.tex;
+        previous.width=kEfbW;
+        previous.height=kEfbH;
+        ssView={};
+        if (!replace) ++ssXfb.counts.restored;
+        // ssCached conserva el borrado GX de color, alfa y Z, sin blit.
+        if (!replace || (ssPendingXfb.copy[9]&ss_copies::clear))
+            doCopy(ssPendingXfb,previous,r,false,false,false,nullptr,replace);
+    }
+
+    // Start of frame: the EFB is cleared'''),
+        ('            if (cached) {', '''            bool useView=false;
+            if (ssXfb.mode && phase==ss_render::Display) {
+                ++ssXfb.counts.displays;
+                const int x=it.copy[1]&1023, y=(it.copy[1]>>10)&1023;
+                const int w=1+(it.copy[2]&1023), h=1+((it.copy[2]>>10)&1023);
+                size_t tail=ssIndex+1;
+                while (tail<items.size() && items[tail].type==IT_MARKER) ++tail;
+                if (ssFlat && !gTunaDebugView && !ssInRow && tail==items.size() &&
+                    action==ss_copies::Write && cur==&efb && efb.color &&
+                    efb.width==kEfbW && efb.height==kEfbH && x+w<=kEfbW && y+h<=kEfbH) {
+                    ++ssXfb.counts.eligible;
+                    useView=ssXfb.active() && ss_xfb::program;
+                    if (useView) {
+                        ++ssXfb.counts.direct;
+                        ssPendingXfb=it;
+                        ssView={efb.color,efb.fbo,x,kEfbH-y-h,w,h};
+                    }
+                }
+            }
+            if (useView) {
+                // El host conserva la vista para las repeticiones de la VI.
+            } else if (cached) {'''),
+        ('    if (ss_pack24::trial.mode) {', '''    if (ssXfb.mode) {
+        auto& c=ssXfb.counts;
+        ++c.frames;
+        c.render+=ssElapsed;
+        c.batches+=ss_render::profile.draws-ssFirstDraw;
+        c.indices+=this->cur->indices.size();
+    }
+    if (ss_pack24::trial.mode) {'''),
+        ('    std::condition_variable takenCv;', '    ss_present::Ready ssReady;\n    std::condition_variable takenCv;'),
+        ('        built = std::move(out);', '        built = std::move(out);\n        ssReady.cv.notify_one();'),
+        ('static Renderer::Impl* sImpl;', '''static Renderer::Impl* sImpl;
+
+void ssWaitPrepared() {
+    if (sImpl) sImpl->ssReady.wait(sImpl->workLock, sImpl->built);
+}'''),
+    ),
+    "host.cpp": (
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_xfb.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"\n#include "ss_pack24.h"'),
+        ('    glLinkProgram(sBlitProg);', '''    glLinkProgram(sBlitProg);
+    const unsigned ssMode=ss_xfb::requested();
+    ss_xfb::trial={};
+    ss_xfb::view={};
+    if (ssMode && ss_xfb::init(v)) ss_xfb::trial.mode=ssMode;
+    if (getenv("TUNA_SS_XFB"))
+        port_log("[ss-xfb-inicio] modo=%u shader=%u",ss_xfb::trial.mode,unsigned(ss_xfb::program!=0));'''),
+        ('''    glUseProgram(sBlitProg);
+    glUniform1f(sBlitFlip, sFlip ? 1.0f : 0.0f);''', '''    if (ss_xfb::view.tex && tex==ss_xfb::view.tex) ss_xfb::bind(sFlip);
+    else {
+        glUseProgram(sBlitProg);
+        glUniform1f(sBlitFlip, sFlip ? 1.0f : 0.0f);
+    }'''),
+        ('        GLuint tex = r.xfbTexture() ? r.xfbTexture() : sEfb.color;',
+         '''        GLuint tex = ss_xfb::view.tex ? ss_xfb::view.tex :
+                     (r.xfbTexture() ? r.xfbTexture() : sEfb.color);'''),
+        ('    gpu::setShaderCachePath(sShaderCache.c_str());', '''    if (gpu::gVsDataTextures && ss_record::mode())
+        sShaderCache = cache + "/shaders-vstex-registro.bin";
+    gpu::setShaderCachePath(sShaderCache.c_str());'''),
+        ('    bool wasBlack = false;', '''    bool wasBlack = false;
+    ss_present::Policy ssPolicy(getenv("TUNA_SS_PRESENTA"));
+    const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
+    if (getenv("TUNA_SS_REGISTRO"))
+        port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
+    auto& ssXfb=ss_xfb::trial;
+    auto& ssPack=ss_pack24::trial;
+    auto& ssRegion=ss_region::trial;
+    ssRegion.start(getenv("TUNA_SS_REGION"));
+    if (getenv("TUNA_SS_REGION")) port_log("[ss-region-inicio] modo=%u",ssRegion.mode);
+    auto& ssVbo=ss_vbo::trial;
+    ssVbo.start(getenv("TUNA_SS_VBO"));
+    if (getenv("TUNA_SS_VBO")) port_log("[ss-vbo-inicio] modo=%u",ssVbo.mode);
+    auto& ssZ2=ss_z2::trial;
+    ssZ2.start(getenv("TUNA_SS_Z2"));
+    if (getenv("TUNA_SS_Z2")) port_log("[ss-z2-inicio] modo=%u",ssZ2.mode);
+    auto& ssFx=ss_postfx::test;
+    ssFx.start(getenv("TUNA_SS_POSTFX"));
+    if (ssFx.mode==2 && ssPolicy.setting==2) {
+        port_log("[ss-postfx] prueba desactivada por PRESENTA=2");
+        ssFx.start(nullptr);
+    }'''),
+        ('        SDL_Event ev;\n        while (SDL_PollEvent(&ev)) {', '''        SDL_Event ev;
+        bool ssWindowEvent = false;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_WINDOWEVENT) ssWindowEvent = true;'''),
+        ('        if (!draw && !sVsync && black == wasBlack) {', '''        // Antes de repetir la imagen, esperar al productor sin retener workLock.
+        // Volver por SDL para procesar entrada, salida y cambios de pantalla.
+        if (!draw && !fresh && ssPolicy.active &&
+            ssPolicy.canWait(a2, sVsync, black, wasBlack, r.hasFrame(),
+                             sShotPending, ssWindowEvent, gpu::tunaDebugViews())) {
+            gpu::ssWaitPrepared();
+            ++ssPolicy.window.waits;
+            ssPolicy.window.waitSeconds += nowS() - a2;
+            tUpd += a1 - a0;
+            continue;
+        }
+        if (!draw && !sVsync && black == wasBlack) {'''),
+        ('        wasBlack = black;', '''        wasBlack = black;
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode) {
+                const auto& w = ssPolicy.window;
+                port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
+                         ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
+                         w.fresh, w.fresh / dt, w.repeated, w.black, w.waits,
+                         w.waitSeconds * 1000, w.samples, w.p95());
+                ssPolicy.next();
+            }
+            if (ssFx.mode) {
+                const auto& c=ssFx.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-postfx] modo=%u ruta=%u paso=%u cuadros=%u lotes=%.1f aptas=%u evitadas=%u enlace_ms=%.3f aviso_ms=%.3f copias_ms=%.3f render_ms=%.3f",
+                         ssFx.mode, unsigned(ssFx.active()), ssFx.step, c.frames, c.draws/n,
+                         c.copies, c.saved, c.bind/1e6/n, c.hint/1e6/n, c.total/1e6/n, c.render/1e6/n);
+                ssFx.next();
+            }
+            if (ssRegMode) {
+                auto& w=ss_record::window;
+                const double frames=w.frames ? w.frames : 1;
+                port_log("[ss-registro] modo=%u ruta=%u paso=%u cuadros=%u lotes=%u aptos=%u directos=%u indices=%llu indices_aptos=%llu render_ms=%.3f",
+                         ssRegMode,unsigned(w.active()),w.step,w.frames,w.draws,w.eligible,w.sent,
+                         (unsigned long long)w.indices,(unsigned long long)w.eligibleIndices,w.renderNs/1e6/frames);
+                w.next();
+            }
+            if (ssZ2.mode) {
+                const auto& c=ssZ2.counts;
+                const double n=c.matched ? c.matched : 1;
+                port_log("[ss-z2] modo=%u ruta=%u paso=%u cuadros=%u patron=%u aciertos=%u grupos=%u lotes=%.1f render_ms=%.3f",
+                         ssZ2.mode,unsigned(ssZ2.active()),ssZ2.step,c.frames,c.matched,c.hits,c.groups,
+                         c.draws/n,c.renderNs/1e6/n);
+                ssZ2.next();
+            }
+            if (ssVbo.mode) {
+                const auto& v=ssVbo;
+                const double n=v.frames ? v.frames : 1;
+                port_log("[ss-vbo] modo=%u ruta=%u paso=%u cuadros=%u prueba=%u parciales=%u aciertos=%llu total_KiB=%.2f ahorro_KiB=%.2f subida_ms=%.3f render_ms=%.3f lotes=%.1f indices=%.1f",
+                         v.mode,unsigned(v.request.load()==2),v.step,v.frames,v.fast,v.packed,
+                         (unsigned long long)v.hits,v.bytes/1024.0/n,v.saved/1024.0/n,
+                         v.ns/1e6/n,v.render/1e6/n,v.draws/n,v.indices/n);
+                ssVbo.next();
+            }
+            if (ssRegion.mode) {
+                const auto& c=ssRegion.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-region] modo=%u ruta=%u paso=%u cuadros=%u cambios=%u pares=%u recortes=%u pixeles=%.0f render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssRegion.mode,unsigned(ssRegion.active()),ssRegion.step,c.frames,
+                         c.changes,c.pairs,c.clipped,c.saved/n,c.render/1e6/n,c.batches/n,c.indices/n);
+                ssRegion.next();
+            }
+            if (ssXfb.mode) {
+                const auto& c=ssXfb.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-xfb] modo=%u ruta=%u paso=%u cuadros=%u xfb=%u aptas=%u directas=%u guardadas=%u render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssXfb.mode,unsigned(ssXfb.active()),ssXfb.step,c.frames,c.displays,c.eligible,
+                         c.direct,c.restored,c.render/(1e6*n),c.batches/n,c.indices/n);
+                ssXfb.next();
+            }
+            if (ssPack.mode) {
+                const auto& c=ssPack.counts;
+                const double n=c.frames ? c.frames : 1;
+                port_log("[ss-pack24] modo=%u ruta=%u paso=%u cuadros=%u a6=%u a8=%u empaquetadas=%u render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssPack.mode,unsigned(ssPack.active()),ssPack.step,c.frames,c.to6,c.from6,
+                         c.packed,c.render/1e6/n,c.batches/n,c.indices/n);
+                ssPack.next();
+            }
+            statWaits = wt;'''),
+    ),
+}
+
+
+# Resolución interna del EFB (TUNA_SS_RES, ver ss_res.h). El renderer ya pasa
+# viewport, recorte y copias al tamaño real del EFB (fx = ancho / 640); solo
+# host.cpp lo creaba a 640x528 x N. Las rutas medidas a escala 1 (blits de
+# LOTES/POST, caché de menú, FILA, REGION, XFB directo) comprueban 640x528 y
+# vuelven a la ruta general cuando el EFB es menor.
+RES_EDITS = (
+    ('#include "gl_shadergen.h"', '#include "gl_shadergen.h"\n#include "ss_res.h"'),
+    ('''    if (scale < 1) scale = 1;
+    sEfb = gpu::renderer().createTarget(gpu::kEfbW * scale, gpu::kEfbH * scale);''', '''    if (scale < 1) scale = 1;
+    const ss_res::Size ssRes = ss_res::size(gpu::kEfbW, gpu::kEfbH, scale, getenv("TUNA_SS_RES"));
+    ss_res::reduced() = ssRes.eighths < 8;
+    sEfb = gpu::renderer().createTarget(ssRes.w, ssRes.h);
+    if (getenv("TUNA_SS_RES"))
+        port_log("[ss-res-inicio] efb=%dx%d octavos=%d pixeles=%.1f%%", ssRes.w, ssRes.h, ssRes.eighths,
+                 100.0 * ssRes.w * ssRes.h / ((double)gpu::kEfbW * gpu::kEfbH * scale * scale));'''),
+    ('''    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindVertexArray(sBlitVao);''', '''    glBindTexture(GL_TEXTURE_2D, tex);
+    // EFB reducido: ampliar con el filtro lineal de la textura, no con el
+    // sampler que dejó el último dibujo del juego en la unidad 0.
+    if (ss_res::reduced()) glBindSampler(0, 0);
+    glBindVertexArray(sBlitVao);'''),
+)
+
+
+def patch_res(host_text):
+    """Aplica RES_EDITS a host.cpp. Devuelve (texto, None) o (texto sin cambiar, motivo)."""
+    work = host_text
+    for old, new in RES_EDITS:
+        if work.count(old) != 1:
+            return host_text, old.strip().splitlines()[0]
+        work = work.replace(old, new)
+    return work, None
+
+
+def patch_present(src, work, patched):
+    host = os.path.join(src, "src", "host.cpp")
+    if os.path.isfile(host):
+        files = {"host.cpp": _rd(host), "gl_renderer.cpp": work}
+        for name, edits in PRESENT_EDITS.items():
+            for old, new in edits:
+                if files[name].count(old) != 1:
+                    print("AVISO: PRESENTA desactivado por cambio en", name, old.splitlines()[0])
+                    return work
+                files[name] = files[name].replace(old, new)
+        patched["host.cpp"] = files["host.cpp"]
+        return files["gl_renderer.cpp"]
+    print("AVISO: PRESENTA desactivado por falta de host.cpp")
+    return work
 
 
 def patch_tuna_gx_alpha(dst_rt, ws):
@@ -988,8 +1523,16 @@ def patch_tuna_gx_alpha(dst_rt, ws):
         return "**no aplicado**: tuna_gx con otra forma (%s)" % (", ".join(missing) or "TunaGx.cmake")
     dst = os.path.join(dst_rt, "tuna_gx")
     shutil.copytree(src, dst, dirs_exist_ok=True)
+    work = patch_present(src, work, patched)
+    host = os.path.join(src, "src", "host.cpp")
+    if "host.cpp" in patched or os.path.isfile(host):
+        text, motivo = patch_res(patched.get("host.cpp") or _rd(host))
+        if motivo:
+            print("AVISO: TUNA_SS_RES desactivado por cambio en host.cpp:", motivo)
+        else:
+            patched["host.cpp"] = text
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h", "ss_res.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

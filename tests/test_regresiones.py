@@ -162,6 +162,22 @@ class Regresiones(unittest.TestCase):
         self.assertEqual((target / "local").read_text(), "conservar")
 
     @unittest.skipUnless(CXX and sys.platform.startswith("linux"), "se necesita C++20 en Linux")
+    def test_resolucion_host(self):
+        # Las tres anclas de host.cpp (Tuna Kart 72ba4d8) se cambian una sola vez.
+        host = ('#include "gl_shadergen.h"\n'
+                + "".join(old + "\n" for old, _ in ss_runtime.RES_EDITS[1:]))
+        text, motivo = ss_runtime.patch_res(host)
+        self.assertIsNone(motivo)
+        self.assertIn('#include "ss_res.h"', text)
+        self.assertIn('getenv("TUNA_SS_RES")', text)
+        self.assertIn("createTarget(ssRes.w, ssRes.h)", text)
+        self.assertIn("if (ss_res::reduced()) glBindSampler(0, 0);", text)
+        # Si host.cpp cambia, no se aplica nada a medias.
+        otra, motivo = ss_runtime.patch_res(host.replace("sBlitVao", "otroVao"))
+        self.assertEqual(otra, host.replace("sBlitVao", "otroVao"))
+        self.assertTrue(motivo)
+        self.assertEqual(ss_runtime.patch_res(text)[1], "if (scale < 1) scale = 1;")
+
     def test_runtime_nativo(self):
         (self.tmp / "tuna_ss_input.h").write_text(ss_runtime.ss_input.HEADER)
         (self.tmp / "runtime.inc").write_text(ss_runtime.ss_input.CPP + ss_runtime.RELS_CPP)

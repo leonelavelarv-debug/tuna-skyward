@@ -23,3 +23,5 @@ __pycache__/
 tuna-work/
 third_party/
 config/SOUP01/
+# mediciones de la consola (tools/rendimiento.py)
+logs/

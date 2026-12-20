@@ -31,6 +31,7 @@ lleva sus símbolos a tu disco europeo.
 | 3.3 | Tuna GX reinterpreta el EFB al cambiar entre `RGB8_Z24` y `RGBA6_Z24` (como la Wii y Dolphin): el DOF guarda su máscara en esos bits; sin esto la escena salía en un recuadro | 0.7.3: corre en la consola (shader listo) pero el recuadro sigue |
 | 3.4 | Crypto++ con lista fija de `.cpp` en el `CMakeLists.txt` de la copia: dentro de Docker con emulación ARM el `file(GLOB)` salía vacío (`No SOURCES given to target: mkw_cryptopp`) | 0.7.4: compila |
 | 3.5 | Capturas de depuración de la consola (R3 con `TUNA_DEBUG=1`) en `tunaskyward/Capturas`, no en `/tmp` | 0.7.5 |
+| 9.1 | Fase de optimización: resolución interna fraccional (`TUNA_SS_RES`) y comparador de registros (`tools/rendimiento.py`) para saber si manda la GPU o la CPU | lista para medir en la consola |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## Actualizar desde 0.7.5
@@ -56,6 +57,29 @@ Para actualizar una consola que ya tiene `data/`, ejecuta en PowerShell
 Actualiza también el lanzador y `tunaskyward/configurar.sh`. Al iniciar se
 ajusta `[paths].dvd_root` a la ubicación actual del disco. Los demás ajustes
 y las partidas se conservan.
+
+### Fase de optimización: resolución interna
+
+Las pruebas A/B de diciembre dejaron el render en unos 90 ms por cuadro y cada
+una movió menos de 1 ms. Antes de seguir hay que saber qué se agota: la GPU y
+la memoria o la CPU. El plan y las reglas están en
+[docs/OPTIMIZACION.md](docs/OPTIMIZACION.md).
+
+`TUNA_SS_RES` en `tunaskyward/env.txt` crea el EFB más pequeño: 100
+(predeterminado, 640 × 528), 88, 75 (480 × 396), 63 o 50 (320 × 264). La
+imagen se amplía con filtro lineal y se ve más suave. Por debajo de 100 se
+apagan solas las rutas medidas a escala 1 (blits de LOTES y POST, MENU, TILES,
+FILA, Z2, REGION y XFB directo). Comprueba `[ss-res-inicio]` en `launcher.log`.
+
+Arranca con 100, 75 y 50 en el mismo lugar (80 s quieto y 160 s de recorrido),
+guarda cada `launcher.log` en `logs/` de la PC y compáralos:
+
+```bash
+python3 tools/rendimiento.py logs/res100.log logs/res75.log logs/res50.log
+```
+
+El informe da las medianas por ventana de 10 s y la parte del render que
+depende de los píxeles. Con esa cifra se elige el siguiente paso.
 
 ### Español y renderizado en H700
 
@@ -127,10 +151,204 @@ El renderizador sigue procesando los dibujos del juego, el cursor y los borrados
 Cada 120 ejecuciones revisa `[ss-menu]` en `launcher.log`. El contador `patron` indica los cuadros que coinciden. `aptas` cuenta las transferencias que pudieron compararse, `aciertos` las evitadas y `sin_prueba` las que no superaron las verificaciones. `duplicadas` cuenta las excluidas por dirección o posición repetida. `analisis_ms` es el costo medio por cuadro de la ventana. `enlace_ms` e `invalidar_ms` son tiempos de pared por cuadro coincidente, con cero si no hubo coincidencias. Incluyen posibles esperas del controlador.
 Con `TUNA_SS_MENU=3` o `2`, cada línea `[ss-menu-rechazo]` resume una causa de descarte del bloque precedente de 120 cuadros. Cada intento cuenta una sola vez, en la primera comprobación que falla. `duplicada` corresponde a `duplicadas` y las demás causas a `sin_prueba`. Las copias aptas que cambiaron de contenido no son rechazos. `columnas` es una máscara hexadecimal de las regiones afectadas (bit 0 para x=0, bit 1 para x=32 y así hasta x=352). `primer_dst` y `primer_lote` muestran solo el primer caso del grupo. El lote empieza en 1 y vale 0 si se descartó antes de revisar los dibujos.
 
+Con el ajuste predeterminado `TUNA_SS_TILES=0`, el bloque `[ss-sonda] v=1` confirma que el ejecutable incluye la medición ampliada. En los modos 2 y 3 se toma una muestra cada 30 cuadros, hasta cuatro por bloque. `patron` cuenta las muestras del filtro original, `bloqueadas` las incompatibles con la vista o el estado de preparación y `exceso` las de más de 64 copias sin XFB. Para el resto, `muestras` indica cuántos pares de `color_tiles` leer de izquierda a derecha. Por ejemplo, `30/13` indica 30 copias de color y 13 regiones candidatas de 32 × 32. No identifica la pantalla que se estaba viendo.
+
+En esas muestras externas, `evaluadas` cuenta las regiones examinadas y `aptas` las que pasan el primer filtro. El resto se desglosa en `[ss-sonda-rechazo]`. Se usa un espacio de trabajo separado, sin actualizar entradas ni evitar copias o invalidaciones. Solo `[ss-menu] aciertos` mide la reutilización real del menú. El filtro del menú conserva el límite de 32 copias sin XFB. Los modos 0 y 1 desactivan el muestreo adicional.
+
 Para diagnosticar en KNULLI, usa `TUNA_SS_LOTES=0` y `TUNA_SS_MENU=3`. Mantén el menú quieto 30 segundos y mueve la selección otros 30. Sal con Select + Start y guarda el registro antes de volver a iniciar. No se modifica el criterio de reutilización ni se leen píxeles de la GPU.
+### Reutilización experimental durante el juego
+
+En `tunaskyward/env.txt`, activa `TUNA_SS_TILES=1` y reinicia. Se requiere `TUNA_SS_MENU=2` o `3`. Para la prueba en la RG35XX H conserva `TUNA_SS_LOTES=0` y `TUNA_SS_MENU=3`. El valor predeterminado `TUNA_SS_TILES=0` recupera la ruta anterior.
+
+Se añaden los cuatro patrones observados de 28, 30, 31 o 32 copias de color con 13 regiones de 32 × 32 en la fila 456 y como máximo una copia Z. Estas regiones se comparan en cuadros consecutivos. Si está activo el descarte de caras, se verifica la orientación de ambos triángulos del primer rectángulo proyectado, también en el patrón de menú. Se conserva el descarte de OpenGL ES. Ante una cara oculta o degenerada, destinos repetidos, cambios de textura o cualquier duda se ejecuta la copia. Se mantienen los dibujos del juego y los borrados de color y profundidad. Se comparte la misma reserva de comparación del menú.
+
+Cada bloque de 120 cuadros muestra `[ss-tiles]`. El campo `modo` confirma la opción. `patron` cuenta cuadros adicionales, `aptas` las copias comparables y `aciertos` solo las transferencias realmente evitadas. `[ss-tiles-rechazo]` indica el primer filtro fallido de cada intento. El patrón de 20 copias sigue en `[ss-menu]`. La sonda excluye los patrones activos y el costo del análisis conjunto se incluye en `[ss-menu] analisis_ms`.
+
+Con `TUNA_SS_TILES=1` se activa también `TUNA_SS_MULTIREC=1`. En los patrones adicionales se admite un cambio de registro entre dos grupos de triángulos de un lote posterior al primero. La comparación incluye la posición del cambio y los datos de ambos registros, incluidas matrices, luces, proyección y estado de píxel. La clave mantiene su límite de 12 KiB. Si el cambio ocurre dentro de un triángulo, si hay más de dos tramos o si los datos no caben, se conserva la transferencia original. Las lecturas del EFB siguen excluidas.
+
+`[ss-multirec]` cuenta las regiones con dos registros que pasaron el filtro y las transferencias evitadas entre ellas. Estos totales ya están incluidos en `[ss-tiles]`. Para comparar contra la versión de un solo registro, añade `TUNA_SS_MULTIREC=0` en `env.txt` y reinicia sin cambiar `TUNA_SS_TILES=1`.
+
+La prueba `TUNA_SS_PARES=1` requiere `TUNA_SS_TILES=1` y está apagada por defecto. En la sesión del 16 de diciembre no evitó ninguna transferencia en 4675 cuadros con dos escrituras. Solo en los patrones adicionales, la caché puede comparar dos escrituras de la región de 32 × 32 en (64, 456). Si los destinos son distintos, cada uno tiene su propia clave. Si el destino es el mismo, la segunda operación solo puede reutilizar el resultado comprobado de la primera. Para el siguiente cuadro solo vale el último contenido verificado. Otra escritura al mismo destino o una tercera copia de esa región impiden aplicar esta excepción. Se conserva la prueba de cobertura, textura, estado y geometría en cada operación. El almacén de claves crece en una entrada y se mantiene por debajo de 176 KiB.
+
+En `[ss-pares]`, `mismo` y `distintos` cuentan cuadros por tipo de destino. `aptas` y `aciertos` cuentan las transferencias comparables y evitadas. Ya forman parte de `[ss-tiles]` y pueden coincidir con `[ss-multirec]`. No sumes los tres contadores. Para volver a la versión previa añade `TUNA_SS_PARES=0` en `env.txt` y reinicia. Para la comparación deja `TUNA_SS_TILES=1`, `TUNA_SS_LOTES=0` y `TUNA_SS_MENU=3` en ambas pruebas.
+
+Compara el mismo recorrido de dos minutos con 0 y con 1. Guarda cada registro antes de reiniciar. Revisa giros, parpadeo de ojos, suelo, sombras y selección de inventario. Compara FPS renderizados y tiempos p50 y p95 de `[ss-efb]`. Un acierto evita una transferencia, pero el controlador puede trasladar la espera a otra llamada.
+
 
 
 Para validar, abre el mismo menú durante un minuto, mueve la selección, cambia de pestaña si es posible, ciérralo y vuelve a entrar. Comprueba iconos, transparencias y cursor. Conserva el registro de cada ejecución. Compara FPS renderizados y `[ss-efb]` p50 y p95 en el mismo menú. Un número alto de aciertos no demuestra por sí solo una mejora de FPS.
+
+### Comparación de copias de posprocesado en la RG35XX H
+
+En `tunaskyward/env.txt`, `TUNA_SS_POST=0` conserva el shader original y es el valor predeterminado. Con `1` se usa `glBlitFramebuffer` solo para copias directas de 600 × 340 o 608 × 340 desde (0, 58) en el EFB de 640 × 528 con formato 4 y píxel 1, sin reducción ni intensidad. El muestreo conserva alfa opaco y se mantienen los borrados. Con `2` se empieza con el shader y se cambia de ruta al terminar cada bloque de 120 cuadros que contenga esas copias. Ambas rutas comparten el almacenamiento RGBA8 en la comparación.
+
+Para comparar, usa `TUNA_SS_POST=2` con `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_MULTIREC=1` y `TUNA_SS_PARES=0`. Reinicia y mantén la misma zona y cámara durante dos minutos. Gira después para comprobar suelo, sombras, desenfoque y colores. Sal con Select + Start y guarda `launcher.log`. Si aparecen defectos, vuelve a `TUNA_SS_POST=0` y reinicia.
+
+En `[ss-post]`, `ruta=0` indica shader y `ruta=1` indica blit. `w600` y `w608` cuentan las copias detectadas por ancho. `blits` cuenta las realmente transferidas por la ruta directa. Ignora bloques sin copias y compara cargas y recuentos similares. `cuadro_ms` mide solo el tiempo de CPU dentro de esas copias por cuadro y puede incluir esperas por trabajo anterior. Evalúa también el render completo de `[ss-render]`, el p95 de `[ss-efb]` y los FPS renderizados.
+
+### Agrupar copias de 32 × 32 en la RG35XX H
+
+La sesión con POST alternado mostró menos de 1 ms de diferencia media en el tramo estable y peores p95 con blit en cuatro pares consecutivos del tramo variable. Deja `TUNA_SS_POST=0` durante esta prueba. Se conserva el shader y la resolución.
+
+En `tunaskyward/env.txt`, usa `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_MULTIREC=1` y `TUNA_SS_PARES=0`. El ajuste `TUNA_SS_FILA=0` conserva el orden original y es el valor predeterminado. Con `1` se agrupan las regiones independientes. Con `2` se empieza en el orden original y se alterna al cerrar cada bloque de 120 cuadros que incluya el patrón de juego. El patrón específico del menú queda fuera.
+
+En la fila y=456 se terminan los dibujos independientes antes de copiar sus regiones a los destinos. Los borrados se aplican al cerrar el grupo. Se conservan los órdenes relativos de dibujos, copias y borrados. La agrupación se detiene si un dibujo lee un destino pendiente o puede tocar una región anterior, cambia el formato, se repite una región o destino, hay una marca de escena o una copia protegida. El plan tiene capacidad para 12 regiones y 64 operaciones, sin crear texturas adicionales.
+
+En `[ss-fila]`, `ruta=0` indica el orden normal y `ruta=1` permite la agrupación. `aptos` cuenta cuadros con el patrón, `grupos` las secuencias agrupadas y `copias` sus regiones. `emitidas` excluye los aciertos de la caché. `borrados` cuenta solicitudes conservadas, `lecturas` y `cruces` indican límites de agrupación. Los conteos no equivalen a cambios de framebuffer evitados.
+
+El plan compara solo los tres bits de formato de BP 0x43, igual que la conversión del EFB. Cada dibujo conserva el registro original. Se mantienen los límites por lecturas de destinos pendientes, solapamiento, borrados y cambios de formato. La sesión del 16 de diciembre a las 22:41 tuvo 2760 cuadros aptos en la ruta activa sin formar grupos. Ese registro no identificaba qué condición lo impedía.
+
+Con `ruta=1` y cuadros aptos, `[ss-fila-plan]` detalla el resultado por bloque. `intentos` cuenta inicios de grupo y `sin_previo` las copias sin dibujo inmediatamente anterior que no iniciaron un intento. `mixtos` cuenta grupos con diferencias en los bits superiores y `bits` muestra la máscara decimal acumulada. De esos grupos, `recuperados` cuenta los que habrían quedado sin agrupar desde el mismo punto con la comparación anterior. Cada intento fallido registra una causa, desde `formato` hasta `corta`. Su suma más `grupos` debe coincidir con `intentos`. Si `grupos=0`, no atribuyas las diferencias de rendimiento a la agrupación.
+
+En la sesión de las 23:08, el plan rechazó 21600 intentos por posible cruce y 1800 por cambio de formato. Si el recorte y el viewport son demasiado amplios para demostrar separación, ahora se proyectan los vértices de los lotes ortográficos de hasta 36 índices. Solo se agrupan al demostrar separación horizontal respecto a todas las regiones pendientes, con un margen de 0.4 píxeles hasta el centro de muestra más próximo. Se respetan la matriz y el registro de cada vértice. Las lecturas de destinos pendientes, un posible solapamiento o la falta de información conservan la barrera. Esta comprobación solo se realiza en la ruta experimental.
+
+En `[ss-fila-geo]`, `separados` cuenta dibujos en los que la geometría demostró separación. `solapados` cuenta intervalos horizontales que podrían tocar otra región, y `sin_prueba` cuenta los dibujos que no se pudieron verificar. Si hay solapamientos, `primer_x` indica la columna pendiente en píxeles y `min_x` y `max_x` dan los extremos proyectados del primer caso. Un dibujo separado aún puede ir seguido de una barrera. Para confirmar la agrupación consulta `grupos` y `emitidas` en `[ss-fila]`. Los ajustes de la versión previa siguen vigentes.
+
+Tras reiniciar, mantén una zona fija unos 30 segundos y repite el mismo recorrido con giros durante dos minutos. Vigila ojos, caras, suelo, sombras y transparencias. Cierra con Select + Start y conserva el registro. Compara el render completo y el p95 de bloques similares, con atención a los que tengan pocos aciertos de `[ss-tiles]`. Para volver al orden original pon `TUNA_SS_FILA=0` y reinicia.
+
+### Conversión RGB8 y RGBA6 en el mismo framebuffer
+
+En la RG35XX H, FILA 3 formó 2020 grupos en 1920 cuadros activos. En los bloques con pocos aciertos de caché, el tiempo de las copias de color bajó unos 9.85 ms por cuadro, mientras el de las conversiones subió 8.47 ms. El hilo puede esperar trabajo de la GPU en distintas llamadas. El ahorro neto observado de 0.70 ms es pequeño y la carga varió entre bloques.
+
+Para probar la conversión sin intercambiar texturas, deja `TUNA_SS_EFB=3`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0`, `TUNA_SS_MENU=3`, `TUNA_SS_LOTES=0` y `TUNA_SS_TILES=1`. Fijar FILA evita alternar dos pruebas a la vez. Reinicia después de cambiar `env.txt`.
+
+| TUNA_SS_FETCH | Comportamiento |
+|---|---|
+| 0 | Predeterminado. Conserva la conversión con textura auxiliar. |
+| 1 | Convierte en el mismo destino cuando pasa la prueba de inicio. |
+| 2 | Empieza con el método anterior. Alterna cada bloque de 120 cuadros con conversiones aptas si la prueba tuvo éxito. |
+
+Se requiere el bit 1 de EFB (valores 1 o 3) y vista plana sin capturas ni depuración. Se comprueban por nombre exacto las variantes coherentes de color [EXT](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_shader_framebuffer_fetch.txt) y [ARM](https://registry.khronos.org/OpenGL/extensions/ARM/ARM_shader_framebuffer_fetch.txt). La prueba de arranque convierte una superficie RGBA8 de 16 × 16 en ambos sentidos y comprueba los bytes. Las dos lecturas de 1 KiB por variante se hacen durante la inicialización. Si la extensión no está disponible o el programa falla, se conserva el método anterior.
+
+En `[ss-fetch-inicio]`, `prueba=1` identifica una variante validada. Si aparece `api=ninguna`, no hay comparación válida. En `[ss-fetch]`, `ruta=0` es el control y `ruta=1` la lectura en el mismo destino. `aptas` y `directas` cuentan conversiones, no cuadros. Repite giros y movimiento en la misma zona dos minutos y comprueba brillo, colores, profundidad de campo y sombras. Compara bloques de carga similar, el tiempo de render completo, el p95 y los FPS renderizados. Si aparecen defectos, fija `TUNA_SS_FETCH=0` y reinicia.
+
+### Medir presentaciones repetidas en la RG35XX H
+
+Con el driver ARM de la G31, FETCH pasó la validación. En 13 pares de bloques de 120 cuadros con cuatro conversiones por cuadro, el tiempo medio del render pasó de 96.94 a 90.51 ms. Los bloques de FPS del host no coinciden con los de FETCH. Para medir la presentación, deja una sola variante de FETCH durante toda la prueba.
+
+Con el juego cerrado, fija `TUNA_SS_FETCH=1`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0` y `TUNA_SS_PRESENTA=2` en `tunaskyward/env.txt`. Mantén VSync. Comprueba que aparezca `api=ARM prueba=1` en la G31. Si ves fallos de color, vuelve a `TUNA_SS_FETCH=0` y reinicia.
+
+| TUNA_SS_PRESENTA | Acción |
+|---|---|
+| 0 o ausente | Conserva la presentación habitual y apaga la medición adicional. |
+| 1 | Espera al productor antes de volver a presentar una imagen sin cambios. |
+| 2 | Alterna cada ventana del host de unos 10 s. Empieza con la ruta habitual (0). |
+
+La ruta 1 espera la señal de cuadro preparado hasta 8 ms por vuelta. Tras cada espera vuelve a consultar los eventos y el mando. Deja de esperar al cumplirse 32 ms desde el último intercambio. Esos umbrales no limitan el tiempo de render, del controlador o del sistema. Se excluyen las pantallas negras, los cambios de ventana, las capturas, la depuración, el arranque sin imagen y los cuadros nuevos. Sin VSync queda el comportamiento original.
+
+En `[ss-presenta]`, compara `fps` (cuadros nuevos visibles enviados por segundo) y `p95_ms` (intervalo entre envíos nuevos tras SwapWindow, redondeado a ms). El valor 1001 agrupa intervalos de más de un segundo. Si `intervalos=0` el percentil no es válido. Se omiten intervalos que cruzan un cambio de bloque o una pantalla negra. `repetidas` y `negras` cuentan los demás intercambios. `espera_ms` acumula el tiempo de espera de la ventana. El contador general de pantalla puede bajar.
+
+Compara al menos un minuto con cámara fija y dos minutos repitiendo giros en una misma zona. Excluye cargas y ventanas con pantallas negras. Comprueba la respuesta de los controles, los fundidos y Select + Start. Mantén la ruta 1 solo si mejora la entrega de cuadros nuevos sin empeorar los intervalos largos ni los controles. Para revertir, fija `TUNA_SS_PRESENTA=0` y reinicia.
+
+### Comparar la invalidación de destinos de posprocesado
+
+En la prueba de PRESENTA en la RG35XX H, las ventanas 9 a 54 dieron 9.07 y 9.20 cuadros nuevos por segundo. La media de los p95 de intervalo pasó de 139.35 a 132.26 ms. Se registraron 2,182 y 800 presentaciones repetidas en unos 231 s por ruta. Las escenas cambiaron y los FPS variaron poco. Para la siguiente comparación se fija `TUNA_SS_PRESENTA=1` si los controles y fundidos funcionan bien. También se puede fijar en 0.
+
+En `tunaskyward/env.txt` deja `TUNA_SS_FETCH=1`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0` y `TUNA_SS_LOTES=0`. Añade `TUNA_SS_POSTFX=2` y reinicia. POST y POSTFX son opciones distintas.
+
+| TUNA_SS_POSTFX | Comportamiento |
+|---|---|
+| 0 o ausente | Conserva la invalidación habitual. |
+| 1 | Omite el aviso de descarte en las copias compatibles. |
+| 2 | Compara las dos rutas en ventanas de unos 10 s, en el orden 0, 1, 1, 0. Se desactiva si PRESENTA también alterna. |
+
+La ruta 1 omite únicamente la llamada a `glInvalidateFramebuffer` del destino de color cuando el shader lo va a sobrescribir por completo. Conserva la copia, el formato, el filtro y el borrado posterior del EFB. Se limita a las combinaciones observadas con origen (336, 224) en el EFB de 640 × 528, con regiones de 152 × 85, 42 × 76, 84 × 152 o 85 × 152. Se excluyen las transferencias por blit, profundidad, XFB, capturas de copias, HUD separado, ejecuciones parciales y VR.
+
+La línea `[ss-postfx]` y la línea `[ss-presenta]` anterior describen la misma ventana. En POSTFX, `aptas` cuenta copias y `evitadas` cuenta avisos omitidos. En la ruta 1 deben coincidir. `enlace_ms` mide la preparación y el enlace del destino y `aviso_ms` el tramo hasta terminar el aviso o saltarlo. Ambos forman parte de `copias_ms`, el tiempo en copias seleccionadas por cuadro. `render_ms` incluye todo el render. Estas llamadas pueden acumular esperas previas del controlador. Eliminar el aviso también puede aumentar el tráfico de memoria.
+
+Prueba 80 s con cámara fija y 160 s repitiendo el mismo recorrido. Descarta cargas y ventanas sin copias aptas. Compara los FPS nuevos y p95 de PRESENTA, el tiempo de render y la carga media de lotes. Comprueba brillo, desenfoque y sombras. Si empeora la imagen o el rendimiento, vuelve a `TUNA_SS_POSTFX=0` y reinicia.
+
+### Registro de dibujo compartido en la Mali-G31
+
+En la prueba de POSTFX, 16 pares de ventanas con un máximo de 5 % de diferencia entre los promedios de lotes dieron 9.09 y 9.11 FPS nuevos. La media del p95 del intervalo fue de 128.38 y 128.56 ms. La mejora de las copias no se sostuvo en el render completo. Conviene dejar `TUNA_SS_POSTFX=0`.
+
+En la RG35XX H, el shader de vértices usa texturas para consultar el registro de dibujo y después leer las matrices. Cuando todos los vértices de un lote pertenecen al mismo registro, el motor puede enviarlo una sola vez mediante el uniforme que ya usaba para indicar el primer vértice. El bit alto marca el registro directo. Al añadir un dibujo con otro registro se desactiva el atajo para todo el lote. Las texturas de datos siguen disponibles para los lotes mixtos. La ruta SSBO conserva su código anterior.
+
+| TUNA_SS_REGISTRO | Comportamiento |
+|---|---|
+| 0 o ausente | Shader original y caché habitual. |
+| 1 | Registro directo en los lotes aptos. |
+| 2 | Compara las dos rutas en ventanas de unos 10 s con orden 0, 1, 1, 0. |
+
+Usa `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_POST=0`, `TUNA_SS_FILA=1`, `TUNA_SS_FETCH=1`, `TUNA_SS_PRESENTA=1`, `TUNA_SS_POSTFX=0` y `TUNA_SS_REGISTRO=2`. El modo 2 se desactiva si POSTFX, PRESENTA, FETCH, POST o FILA también valen 2. Comprueba `[ss-registro-inicio] modo=2 vstex=1`.
+
+Los modos 1 y 2 comparten una caché aparte, `shaders-vstex-registro.bin`. Recorre la zona una vez, cierra con Select + Start y vuelve a abrir para medir. En la segunda sesión conserva la cámara fija unos 80 s y repite giros y movimiento durante 160 s en la misma zona. Revisa suelo, sombras, personajes y menús. Si aparecen defectos, vuelve a `TUNA_SS_REGISTRO=0` y reinicia. La caché original se conserva.
+
+En cada ventana, compara `[ss-registro]` con la línea `[ss-presenta]` de la misma ventana. Los contadores de lotes e índices son totales. Divide entre `cuadros` para comparar cargas. `aptos` cuenta lotes de un solo registro y `directos` los enviados por uniforme. `indices_aptos` mide el alcance potencial en índices de dibujo. Un vértice puede repetirse, por lo que esta cifra no mide lecturas físicas de la GPU. Las dos rutas del modo 2 usan el mismo shader con una condición adicional. Si hay mejora, conviene contrastarla con el modo 0 antes de activarla por defecto.
+
+### Regiones de color con dos copias de profundidad
+
+`TUNA_SS_Z2=0` conserva el comportamiento anterior y es el valor predeterminado. El modo 1 amplía la reutilización a cuadros con exactamente 31 copias de color, 13 regiones pequeñas y dos copias de profundidad. Se mantienen ambas copias Z. Antes de aprovechar una región se comprueban sus dependencias, los destinos repetidos y la continuidad entre cuadros.
+
+Para comparar usa `TUNA_SS_Z2=2`, `TUNA_SS_MENU=3`, `TUNA_SS_TILES=1`, `TUNA_SS_FILA=1`, `TUNA_SS_LOTES=0`, `TUNA_SS_POST=0`, `TUNA_SS_FETCH=1`, `TUNA_SS_PRESENTA=1`, `TUNA_SS_REGISTRO=0` y `TUNA_SS_POSTFX=0`. Si REGISTRO, PRESENTA, POSTFX, FETCH, POST o FILA valen 2, se desactiva la comparación Z2. Comprueba `[ss-z2-inicio] modo=2`.
+
+Repite el recorrido lento y permanece unos 160 s en la misma zona. Revisa ojos, sombras y suelo al girar y al regresar. Si hay defectos vuelve a `TUNA_SS_Z2=0` y reinicia. La secuencia de rutas 0, 1, 1, 0 solo avanza en ventanas de unos 10 s con al menos un cuadro del patrón. En `[ss-z2]`, `patron` cuenta esos cuadros, `aciertos` las copias de color evitadas por reutilización y `grupos` las filas agrupadas. Las medias de `lotes` y `render_ms` corresponden solo al patrón. Compara los FPS y el p95 de `[ss-presenta]` en ventanas de carga similar y alta proporción de cuadros del patrón.
+
+### Reutilizar vértices de mallas en la RG35XX H
+
+En la sesión del 17 de diciembre a las 11:22, Z2 evitó 254 copias en 155 cuadros de prueba. Solo cuatro ventanas registraron el patrón. El promedio de lotes por cuadro varió entre 309 y 813, así que la diferencia de FPS puede depender de la escena. Los últimos 32 bloques de mallas registraron una media de 4.51 MiB de vértices por cuadro después de compactar.
+
+`TUNA_SS_VBO=0` mantiene la subida completa predeterminada. El modo 1 permite conservar vértices en cada uno de los cuatro búferes existentes. El modo 2 alterna control y prueba en ventanas de unos 10 s con orden 0, 1, 1, 0. Usa `TUNA_SS_Z2=0`, `TUNA_SS_REGISTRO=0`, `TUNA_SS_POSTFX=0`, `TUNA_SS_PRESENTA=1`, `TUNA_SS_FETCH=1`, `TUNA_SS_FILA=1`, `TUNA_SS_POST=0`, `TUNA_SS_LOTES=0`, `TUNA_SS_MENU=3` y `TUNA_SS_TILES=1`. Si otra prueba de la lista Z2, REGISTRO, POSTFX, PRESENTA, FETCH, FILA o POST vale 2 se desactiva la comparación VBO.
+
+Solo se conserva una malla compactada por lote con el mismo propietario de índices, tamaño y posición física en el búfer. Cambiar de versión de lista crea otro propietario. Se conservan las comprobaciones de sincronización del renderer, el orden de dibujo y las direcciones originales en CPU para validar las copias del EFB. Se requiere un cuadro de al menos 256 KiB, mallas de al menos 4 KiB y un máximo de 512 candidatas. Si faltan datos, el búfer debe crecer o falla el mapeo se usa la subida completa. No se reserva un VBO adicional.
+
+Comprueba `[ss-vbo-inicio] modo=2`. Mantén la misma cámara unos 80 s y repite giros y desplazamientos otros 160 s. Revisa suelo, personajes y sombras al cambiar de zona. Si hay defectos, vuelve a `TUNA_SS_VBO=0` y reinicia. En `[ss-vbo]`, `ruta` indica lo solicitado y `prueba` cuántos cuadros usaron esa configuración, incluido cualquier retorno a la subida completa. `parciales` cuenta mapeos completados y `aciertos` cuenta mallas conservadas. Las cifras de KiB, tiempos, lotes e índices son medias por ejecución. `ahorro_KiB` mide escrituras evitadas por el código, el driver podría realizar otras transferencias. Compara `subida_ms`, `render_ms`, FPS y p95 de `[ss-presenta]` con carga semejante. La preparación puede ir adelantada al cambiar de ventana. El mapeo podría costar más que la subida original.
+
+### Limitar las conversiones de formato a la región usada
+
+En la sesión del 17 de diciembre a las 12:23, VBO redujo la subida de 7.40 a 5.15 ms en 27 pares de ventanas con lotes, índices y tamaño de vértices comparables (±5 %). Los FPS nuevos pasaron de 9.20 a 9.23. Para la siguiente medición conserva `TUNA_SS_VBO=1` si no has visto defectos de geometría.
+
+La prueba REGION conserva las dimensiones del EFB y los destinos de cada copia. Con FETCH validado en vista plana a 640 × 528, examina los pasos RGB8 → RGBA6 → RGB8 dentro del cuadro. Considera los límites de dibujo, la región de cada copia y los borrados. Añade dos píxeles de margen. Solo limita las dos conversiones si la región ocupa como máximo la mitad del EFB. Al volver a RGB8 restaura el alfa a 255 con una escritura enmascarada. Las secuencias largas, incompletas, con marcadores o formatos intermedios desconocidos mantienen la conversión completa.
+
+- `TUNA_SS_REGION=0` mantiene la ruta habitual y es el valor predeterminado.
+- `TUNA_SS_REGION=1` permite las conversiones parciales en los casos admitidos.
+- `TUNA_SS_REGION=2` compara ambas rutas en ventanas de unos 10 s con orden 0, 1, 1, 0. La secuencia avanza cuando existe al menos un par apto. VBO, Z2, REGISTRO, POSTFX, PRESENTA, FETCH, FILA y POST no deben estar en modo 2 a la vez que REGION.
+
+Para medir conserva FETCH=1, PRESENTA=1, VBO=1, FILA=1, MENU=3 y TILES=1. Deja POST, LOTES, Z2, POSTFX y REGISTRO en 0. Comprueba `[ss-region-inicio] modo=2`. Mantén una zona fija 80 s y repite los mismos giros y desplazamientos durante 160 s. Revisa brillo, desenfoque, sombras, transiciones y bordes de pantalla. Si ves defectos vuelve a `TUNA_SS_REGION=0` y reinicia.
+
+En `[ss-region]`, `cambios` cuenta las conversiones, `pares` los ciclos aptos y `recortes` los ciclos optimizados. `pixeles` es el área de conversión evitada por cuadro, sin descontar el trabajo de restaurar el alfa. Los lotes, índices y tiempo de render son medias por cuadro. Compara los FPS y el p95 de `[ss-presenta]` en ventanas con carga y pares por cuadro similares. La restauración del alfa puede anular parte del ahorro. Una ventana con cero pares no permite evaluar el cambio.
+
+### Probar PACK24 en las conversiones RGB8 y RGBA6
+
+En el registro del 17 de diciembre a las 22:01, REGION detectó cero pares aptos en 26 057 cambios de formato durante 77 ventanas. Las dos rutas nunca se alternaron. Para esta prueba usa `TUNA_SS_REGION=0`, `TUNA_SS_FETCH=1`, `TUNA_SS_VBO=1` y `TUNA_SS_PACK24=2`. Mantén PRESENTA y FILA en 1, MENU en 3, TILES en 1 y Z2, REGISTRO, LOTES, POST y POSTFX en 0.
+
+El shader alternativo usa `packUnorm4x8` y `unpackUnorm4x8` para redistribuir 24 bits de color mediante máscaras y desplazamientos. Convierte toda la superficie sin cambiar la resolución, los canales guardados en las texturas ni las copias de profundidad. Conserva el programa original de FETCH. Solo se prueba el alternativo si FETCH está activo y verificado al iniciar. Se comprueban 256 píxeles en ambos sentidos en un destino de 16 × 16. Si falla la validación continúa el programa anterior. El modo 2 requiere que ninguna otra prueba esté alternando.
+
+| TUNA_SS_PACK24 | Comportamiento |
+|---|---|
+| 0 o ausente | Conversión anterior. |
+| 1 | Usa la variante empaquetada cuando pasa el control. |
+| 2 | Compara las dos rutas en ventanas de unos 10 s con secuencia 0, 1, 1, 0. Solo avanza si hubo conversiones. |
+
+Verifica `[ss-pack24-inicio] modo=2` y `prueba=1`. Cada línea `[ss-pack24]` cuenta los cambios a RGBA6 en `a6`, a RGB8 en `a8` y el total hecho con el shader alternativo en `empaquetadas`. Con ruta 1 el último debe igualar la suma de los dos anteriores. Los lotes, índices y milisegundos de render son medias por cuadro. Compara FPS y p95 de `[ss-presenta]` entre ventanas de carga similar y con el mismo número de cambios por cuadro. Mantén la primera zona al menos 120 s y repite el recorrido en la segunda. Revisa sombras, colores, brillo y transiciones. Si aparece algún defecto devuelve PACK24 a 0 y reinicia.
+
+En el banco de pruebas de Mesa con FETCH disponible, `SS_ALL_COLORS=1 SS_REQUIRE_FETCH=1 bash scripts/test_gles.sh` comprueba los 16 777 216 valores RGB en ambas direcciones. Esta prueba exhaustiva solo se ejecuta en el banco de pruebas.
+
+### Presentar directamente desde el EFB
+
+En la prueba del 17 de diciembre a las 22:58, PACK24 se activó en 8,416 de 16,391 conversiones. En ocho pares adyacentes con cuatro conversiones por cuadro y hasta 5 % de diferencia en lotes e índices se midieron 8.76 FPS con la ruta habitual y 8.65 con PACK24. Para aislar la siguiente prueba, deja PACK24 y REGION en 0.
+
+`TUNA_SS_XFB=0` conserva la presentación habitual y es el valor predeterminado. El valor 1 usa el EFB directamente cuando la copia de pantalla cierra el cuadro a escala nativa. El valor 2 alterna en bloques de unos diez segundos con la secuencia habitual, directa, directa, habitual. Desactiva otras comparaciones simultáneas. Si falla el shader, sigue la presentación habitual.
+
+En cada repetición se usa el mismo rectángulo visible. Antes de modificar el EFB en el cuadro siguiente, el renderer ejecuta el borrado pendiente. Si ese cuadro carece de una nueva copia de pantalla, primero guarda la imagen anterior. Las copias intermedias, las texturas y las dimensiones del juego se conservan.
+
+Con una instalación SOUP01 existente, cierra el juego. Después de compilar, ejecuta este comando en PowerShell desde la raíz del proyecto. También sirve para repetir solo el envío.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\desplegar_xfb.ps1
+```
+
+Windows intenta conectar a `KNULLI` por SSH y, si el puerto 22 no responde, prueba Samba. Si ambos fallan, pide la IP actual. También puedes indicar `-IP 192.168.68.110` si esa es la dirección de la consola. Introduce la contraseña de root en la terminal cuando se solicite. El script no guarda la clave. Si la conexión expira antes del aviso de contraseña, revisa la dirección, la red y los servicios de KNULLI.
+
+Para enviar solo por SSH desde WSL puedes usar `bash scripts/desplegar_xfb_ssh.sh 192.168.68.110 2`. Ambos métodos comprueban el SHA-256 antes de reemplazar el binario, respaldan env.txt y configuran FETCH, VBO y PRESENTA en 1, REGION y PACK24 en 0 y XFB en el modo pedido. El modo de prueba es 2. Para volver a la presentación habitual usa `-Modo 0` en PowerShell o cambia el último argumento de WSL a 0.
+
+El despliegue completo con `scripts\desplegar_knulli.ps1` también solicita la clave al usar una ruta de red. Para usar una sesión de Samba ya abierta indica `-UsarSesion`. Las rutas locales de microSD no piden contraseña.
+
+Busca `[ss-xfb-inicio] modo=2 shader=1`. En `[ss-xfb]`, compara `aptas`, `directas` y `guardadas`. Si no hay copias aptas, la prueba permanece en el mismo paso. Compara los FPS de imágenes nuevas y p95 de `[ss-presenta]` con lotes e índices similares. Recorre dos zonas durante dos minutos cada una y comprueba bordes, pausas y fundidos.
+
+### Caché de programas GLES
+
+Al abrir una caché válida y con permiso de escritura, `[ss-shaders] modo=anexar` indica que solo se guardarán programas nuevos. Las entradas truncadas u obsoletas provocan la reconstrucción con los programas aceptados por el controlador. El compilador publica el programa antes de escribir en disco. La ruta de compilación síncrona todavía puede tardar al encontrar un shader nuevo.
 
 ### Recuadro en la pantalla de título
 
@@ -353,6 +571,7 @@ Si un corte sale al revés: `TUNA_SS_INVERTIR_X=1` o `TUNA_SS_INVERTIR_Y=1`.
 | `scripts/compilar.sh`, `scripts/arrancar.sh` | Compilar para la PC (WSL) y la primera prueba de arranque |
 | `scripts/volcar_hilos.sh` | Si el arranque se queda quieto: pila de todos los hilos con gdb |
 | `scripts/muestrear.sh`, `tools/runtime/muestras.py` | Si corre pero no avanza: 20 fotos de las pilas con gdb, con los nombres de las funciones del juego |
+| `tools/rendimiento.py` | Compara `launcher.log` de varios arranques y estima qué parte del render depende de la resolución |
 | `scripts/diagnostico.sh` | Junta hilos, registro de arranque y PORT.md en `Downloads\skyward_diagnostico.txt` |
 | `docs/` | Arquitectura e informes |
 | `tests/` | Pruebas sin datos de Nintendo |

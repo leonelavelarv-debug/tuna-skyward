@@ -77,6 +77,39 @@ static void invalidate(Recorder& r) {
     assert(ref.expired());
 }
 
+static void records(Recorder& r) {
+    r.frame->clear();
+    r.snapshot();
+    const u32 n=3*vtxWords(0);
+    r.frame->verts.assign(6*n,0);
+    r.frame->cmds.insert(r.frame->cmds.end(),{
+        CMD_DRAW,0x90,0,0,3,
+        CMD_XF,0x1018,1,3, // mismo programa, otra matriz
+        CMD_DRAW,0x90,0,n,3,
+        CMD_DRAW,0x90,0,2*n,3,
+        CMD_DRAW,0x90,0,4*n,3, // salto de VBO, nuevo lote
+        CMD_DRAW,0x90,0,5*n,3});
+    Prepared p{};
+    Builder b{};
+    b.build(std::make_shared<Frame>(*r.frame),p);
+    assert(p.items.size()==2 && p.vtxRec.size()==15);
+    assert(p.vtxRec[0]!=p.vtxRec[3]);
+    assert(p.items[0].ssRecord==ss_record::mixed);
+    assert(p.items[1].firstOrdinal==9 && p.items[1].ssRecord==p.vtxRec[9]);
+    ss_record::Window w;
+    assert(w.uniform(0,p.items[0].ssRecord,9,true)==0);
+    assert(w.uniform(9,p.items[1].ssRecord,6,false)==9);
+    assert(w.uniform(9,p.items[1].ssRecord,6,true)==(ss_record::direct|p.vtxRec[9]));
+    assert(w.draws==3 && w.eligible==2 && w.sent==1 && w.eligibleIndices==12);
+    for (int i=0;i<4;++i) {
+        assert(w.active()==(i==1 || i==2));
+        w.next();
+        assert(!w.draws && !w.indices && !w.sent);
+    }
+    assert(!w.step);
+    puts("OK registro directo, lote mixto y salto de VBO");
+}
+
 int main() {
     auto r = std::make_unique<Recorder>();
     for (u32 flags : {0x2au, 0x202bu, 0x28u, 0x20u, 0x3fffu}) {
@@ -90,6 +123,26 @@ int main() {
         assert(a.frame->draws==b.frame->draws && a.frame->draws==270);
         assert(b.frame->verts.size() < a.frame->verts.size());
         assert(b.frame->cmds.size() < a.frame->cmds.size());
+        // El constructor debe identificar el propietario de cada malla
+        // incluso si el lote anterior usa otro formato o se separa por un salto.
+        {
+            r->frame->clear();
+            r->snapshot();
+            r->replayDraws(e);
+            r->frame->verts.push_back(0);
+            r->replayDraws(e);
+            Prepared split{};
+            Builder builder{};
+            builder.build(std::make_shared<Frame>(*r->frame),split);
+            assert(split.items.size()==2 && split.frame->ssIndices.size()==2);
+            for (unsigned i=0;i<2;++i) {
+                const auto& d=split.items[i];
+                assert(d.draws==1 && d.ssMesh==i+1);
+                assert(split.frame->ssIndices.at(d.ssMesh-1)==e.mesh.indices);
+                assert(d.endWord-d.firstWord==e.words.size());
+                assert(!memcmp(split.frame->verts.data()+d.firstWord,e.words.data(),e.words.size()*4));
+            }
+        }
         std::weak_ptr<const ss_mesh::Indices> held = e.mesh.indices;
         e = DlEntry{};
         r->frame->clear();
@@ -98,6 +151,13 @@ int main() {
             assert(a.items.size()==p->items.size() && !a.items.empty());
             assert(a.indices.size()==p->indices.size() && !a.indices.empty());
             assert(a.recs==p->recs && a.uids==p->uids);
+            for (const auto& item : p->items) {
+                if (item.type!=IT_DRAW || item.ssRecord==ss_record::mixed) continue;
+                for (size_t i=0; i<item.idxCount; ++i) {
+                    auto vi=item.firstOrdinal+p->indices.at(item.idxOffset+i);
+                    assert(p->vtxRec.at(vi)==item.ssRecord);
+                }
+            }
             for (size_t i=0; i<a.indices.size(); ++i) {
                 const auto x = a.indices[i], y = p->indices[i];
                 assert(a.vtxRec.at(x)==p->vtxRec.at(y));
@@ -127,6 +187,7 @@ int main() {
     verifySkip(e);
     e.words.resize(65536*vtxWords(42));
     verifySkip(e);
+    records(*r);
     invalidate(*r);
     setenv("TUNA_SS_MALLAS","0",1);
     assert(!ss_mesh::enabled());
