@@ -65,12 +65,29 @@ class Rendimiento(unittest.TestCase):
                 "presentar 0.3, swap 0.3 (máx 1.0) ms" % render,
             ]
             if i % 2:
-                lineas.append('[tuna-gx] perfil "juego": 9700 muestras (19400 ms de CPU)')
+                # Con HZ=100 un hilo al 97 % da ~97 muestras/s (1940 en 20 s).
+                lineas += ['[tuna-gx] perfil "juego": 1940 muestras (3880 ms de CPU)',
+                           "[tuna-gx]   propio  10.0%  gpu::process(unsigned char const*)",
+                           "[tuna-gx]   propio   5.0%  func_803B85A0",
+                           "[tuna-gx]   incl.   20.0%  gpu::process(unsigned char const*)",
+                           '[tuna-gx] perfil "principal": 700 muestras (1400 ms de CPU)',
+                           "[tuna-gx]   propio  70.0%  ? [libmali.so.0]"]
         r = self.leer("t", lineas).resumen(saltar=0, saltar_bloques=0)
         self.assertAlmostEqual(r["cpu_juego"], 97.0)
         d = rd.diagnostico(r)
         self.assertIn("el hilo del juego también es un techo", d)
         self.assertIn("usa el 97 % de un núcleo", d)
+        self.assertIn("está saturado", d)
+        self.assertEqual(r["tic_hz"], 100)
+        self.assertAlmostEqual(r["cpu_principal"], 35.0)
+        a = self.leer("t", lineas)
+        salida = io.StringIO()
+        rd.funciones(a, 5, salida)
+        texto = salida.getvalue()
+        self.assertIn('hilo "juego" (9700 muestras)', texto)   # 6 informes de 1940, el primero se salta
+        self.assertIn("10.0%  gpu::process", texto)
+        self.assertIn("20.0%  gpu::process", texto)
+        self.assertIn("70.0%  ? [libmali.so.0]", texto)
 
     def test_sin_ventanas(self):
         a = self.leer("vacio", ["nada"])

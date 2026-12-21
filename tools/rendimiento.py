@@ -36,6 +36,11 @@ RENDER = re.compile(r"\[ss-render\] modo=\d+ n=(\d+) ms_cuadro color=" + NUM + r
                     r".*? lotes=(\d+)")
 PERFIL = re.compile(r'perfil "([^"]+)": \d+ muestras \(' + NUM + r" ms de CPU\)")
 PERFIL_SEG = 20.0   # port_tuna_prof_report(20.0) en host.cpp
+FUNCION = re.compile(r"^\[tuna-gx\]\s+(propio|incl\.)\s+" + NUM + r"%\s+(.+?)\s*$")
+# SIGPROF con reloj de CPU por hilo solo dispara en cada tic del núcleo: con
+# HZ=100 (KNULLI en la H700) son 100 muestras/s como máximo aunque se pidan
+# 500. Un hilo al 100 % da ~100 muestras/s, no 500.
+TICS = (100, 250, 300, 1000)
 PRESENTA = re.compile(r"\[ss-presenta\] .*? fps=" + NUM + r" .*?intervalos=(\d+) p95_ms=(\d+)")
 
 CAMPOS = (
@@ -76,6 +81,13 @@ class Arranque:
         self.octavos = 8
         self.ventanas = []      # pantalla + hilo + juego
         self.bloques = {}       # campo -> lista de valores de [ss-*]
+        self.saltar_perfil = 1  # el primer informe incluye arranque y shaders
+        self._perfil = {}       # hilo -> [muestras, {propio}, {inclusivo}]
+        self._perfil_reportes = {}
+        self._perfil_hilo = None
+        self._perfil_n = None
+        self._perfil_muestras = 0.0
+        self._primera_funcion = True
 
     def _anadir(self, campo, valor):
         self.bloques.setdefault(campo, []).append(valor)
@@ -122,8 +134,25 @@ class Arranque:
                 continue
             m = PERFIL.search(linea)
             if m:
-                self._anadir("cpu_" + m.group(1), 100.0 * _f(m.group(2)) / (PERFIL_SEG * 1000.0))
+                hilo = m.group(1)
+                self._anadir("mps_" + hilo, _f(m.group(2)) / 2.0 / PERFIL_SEG)  # muestras por segundo
+                self._perfil_n = self._perfil.setdefault(hilo, [0, {}, {}])
+                self._perfil_hilo = hilo
+                self._perfil_muestras = _f(m.group(2)) / 2.0
+                self._perfil_reportes[hilo] = self._perfil_reportes.get(hilo, 0) + 1
+                self._primera_funcion = True
                 continue
+            m = FUNCION.search(linea)
+            if m and self._perfil_hilo:
+                if self._perfil_reportes[self._perfil_hilo] > self.saltar_perfil:
+                    tabla = self._perfil_n[1] if m.group(1) == "propio" else self._perfil_n[2]
+                    tabla[m.group(3)] = tabla.get(m.group(3), 0.0) + _f(m.group(2)) * self._perfil_muestras / 100.0
+                    if m.group(1) == "propio" and tabla is self._perfil_n[1] and self._primera_funcion:
+                        self._perfil_n[0] += self._perfil_muestras
+                    self._primera_funcion = False
+                continue
+            self._perfil_hilo = None
+            self._primera_funcion = True
             m = PRESENTA.search(linea)
             if m and int(m.group(2)) > 0:
                 self._anadir("presenta_fps", _f(m.group(1)))
@@ -142,8 +171,15 @@ class Arranque:
                 out[campo] = statistics.median(valores)
         for campo, valores in self.bloques.items():
             valores = valores[saltar_bloques:]
-            if valores:
+            if valores and not campo.startswith("mps_"):
                 out[campo] = statistics.median(valores)
+        tasas = [v for c, vals in self.bloques.items() if c.startswith("mps_") for v in vals]
+        if tasas:
+            hz = next((t for t in TICS if max(tasas) <= t * 1.02), TICS[-1])
+            out["tic_hz"] = hz
+            for c, vals in self.bloques.items():
+                if c.startswith("mps_") and vals[saltar_bloques:]:
+                    out["cpu_" + c[4:]] = min(100.0, 100.0 * statistics.median(vals[saltar_bloques:]) / hz)
         # Techo del juego: en el cuarto de ventanas con el render más rápido,
         # ¿entrega el juego más cuadros? Si no, el hilo del juego también limita.
         rapidas = sorted(vs, key=lambda v: v["render_ms"])[:max(1, len(vs) // 4)]
@@ -174,6 +210,8 @@ def diagnostico(r):
     cj = r.get("cpu_juego")
     if cj is not None:
         partes.append("el hilo del juego usa el %.0f %% de un núcleo" % cj)
+        if cj >= 90 and r.get("esperas", 0) < 0.5:
+            partes.append("está saturado: cada ms que se le quite al juego son cuadros")
     return "; ".join(partes)
 
 
@@ -184,6 +222,23 @@ def fraccion_pixeles(ref, otro, q_ref, q_otro):
     q = q_otro / q_ref
     r = otro["render_ms"] / ref["render_ms"]
     return (1.0 - r) / (1.0 - q)
+
+
+def funciones(arranque, n, salida):
+    """Funciones más caras de cada hilo, sumadas de todos los informes de 20 s.
+
+    Cada informe lista solo las 15 primeras: las cifras son un mínimo y el
+    resto del tiempo se reparte entre muchas funciones pequeñas."""
+    for hilo, (total, propio, incl) in arranque._perfil.items():
+        if not total:
+            continue
+        print("  hilo \"%s\" (%d muestras)" % (hilo, total), file=salida)
+        filas_p = sorted(propio.items(), key=lambda kv: -kv[1])[:n]
+        filas_i = sorted(incl.items(), key=lambda kv: -kv[1])[:n]
+        for i in range(max(len(filas_p), len(filas_i))):
+            izq = "%5.1f%%  %-52s" % (100 * filas_p[i][1] / total, filas_p[i][0][:52]) if i < len(filas_p) else " " * 60
+            der = "%5.1f%%  %s" % (100 * filas_i[i][1] / total, filas_i[i][0][:52]) if i < len(filas_i) else ""
+            print("    " + izq + "  " + der, file=salida)
 
 
 def _fmt(v):
@@ -209,6 +264,8 @@ def informe(arranques, saltar, saltar_bloques, salida=sys.stdout):
                 texto += " (%+.0f%%)" % (100.0 * (v / res[0][campo] - 1))
             fila += "%*s" % (col, texto)
         p(fila)
+    if any("tic_hz" in r for r in res):
+        p("(CPU por hilo: muestras/s del perfil entre %d, el tic del núcleo)" % max(r.get("tic_hz", 0) for r in res))
     p()
     for a, r in zip(arranques, res):
         p("%s: %s" % (a.nombre, diagnostico(r)))
@@ -238,6 +295,8 @@ def main(argv=None):
     ap.add_argument("logs", nargs="+", help="launcher.log de cada arranque (el primero es la referencia)")
     ap.add_argument("--saltar", type=int, default=3,
                     help="ventanas de 10 s iniciales que se descartan (por defecto 3)")
+    ap.add_argument("--perfil", type=int, default=10,
+                    help="funciones por hilo del perfil (TUNA_PROFILE=1) que se muestran; 0 = ninguna")
     ap.add_argument("--saltar-bloques", type=int, default=2,
                     help="bloques [ss-*] iniciales que se descartan (por defecto 2)")
     a = ap.parse_args(argv)
@@ -252,6 +311,13 @@ def main(argv=None):
             arr.leer(fh)
         arranques.append(arr)
     informe(arranques, a.saltar, a.saltar_bloques)
+    if a.perfil > 0 and any(arr._perfil for arr in arranques):
+        print()
+        print("Perfil por hilo (propio | inclusivo, % de las muestras del hilo):")
+        for arr in arranques:
+            if arr._perfil:
+                print(arr.nombre)
+                funciones(arr, a.perfil, sys.stdout)
     return 0
 
 

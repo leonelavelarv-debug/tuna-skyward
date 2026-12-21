@@ -50,7 +50,52 @@ Siguiente medición: los tres arranques de `TUNA_SS_RES` (100, 75, 50) con
 ("juego", "principal", "preparación") y sus funciones más caras;
 `tools/rendimiento.py` añade el uso de CPU a la tabla.
 
-## Hipótesis
+## Resultado del paso 1 (20 de diciembre, noche)
+
+Tres arranques con el binario nuevo y `TUNA_PROFILE=1` (69 a 93 ventanas
+válidas cada uno):
+
+| `TUNA_SS_RES` | EFB | Cuadros/s | Render | Copias de color | Hilo del juego |
+|---|---|---|---|---|---|
+| 100 | 640 × 528 | 9.9 | 70 ms | 42 ms | 99 % de un núcleo |
+| 75 | 480 × 396 | 10.1 | 75 ms | 49 ms | 99 % |
+| 50 | 320 × 264 | 9.9 | 60 ms | 34 ms | 98 % |
+
+* **La resolución no sube los cuadros.** Con la cuarta parte de los píxeles el
+  render baja solo 15 %. Las copias no cuestan por píxel: tres cuartas partes
+  del CPU del hilo principal están dentro del controlador de Mali (`libmali`).
+  `TUNA_SS_RES` se queda en 100.
+* **El hilo del juego está saturado.** El perfil da ~99 muestras/s, el máximo
+  con el tic de 100 Hz del núcleo de KNULLI. Unos 100 ms de CPU por cuadro: el
+  juego no puede entregar más de 10 cuadros/s haga lo que haga el render.
+  (La primera versión de `tools/rendimiento.py` mostraba 20 % porque dividía
+  entre 500 muestras/s; ya divide entre el tic.)
+* **Reparto del hilo del juego** (mínimos, cada informe lista solo 15
+  funciones): intérprete y grabación de GX unos 25 ms (`gpu::process`,
+  `hashRange`, `displayListBegin`, `replayDraws`, `pipeWrite`); copias y
+  comparaciones de libc unos 10 ms; reverberación del audio
+  (`AXFXReverbStdExpCallback`) unos 4 ms; llamadas indirectas
+  (`InvokeIndirectCpu`) unos 5 ms; el resto, código traducido del juego
+  repartido en muchas funciones.
+
+### Qué se puede esperar
+
+30 cuadros/s piden 33 ms por cuadro en el hilo del juego: tres veces menos que
+hoy, y la mayor parte es el juego traducido. Con las palancas de abajo el techo
+razonable es de 14 a 16 cuadros/s, cuando juego y render queden parejos en
+60 a 70 ms.
+
+### Paso 2: aliviar el hilo del juego
+
+| Palanca | Ahorro estimado | Riesgo |
+|---|---|---|
+| GX en su propio hilo: el juego escribe la FIFO y otro núcleo la interpreta y graba, con sincronía en `GXDrawDone`, tokens, `GXInvalidateVtxCache` y fin de cuadro | ~25 ms | alto: arreglos de vértices que el juego reescribe antes de que se graben |
+| Banderas del código traducido (`-O3`, LTO, perfil guiado) | 10 % a 30 % del código del juego | bajo, compilación más lenta |
+| Reverberación del audio fuera del hilo del juego | ~4 ms | bajo |
+| Caché de destinos en `InvokeIndirectCpu` | 2 a 3 ms | bajo |
+| Hash de arreglos solo cuando el juego los escribe | ~4 ms | medio |
+
+## Hipótesis (descartada por el paso 1)
 
 La Mali-G31 dibuja por bloques. Cada copia del EFB y cada cambio de formato
 cierra la pasada: el color y la Z del EFB completo (640 × 528) se escriben a

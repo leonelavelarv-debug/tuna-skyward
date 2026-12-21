@@ -81,6 +81,11 @@ python3 tools/rendimiento.py logs/res100.log logs/res75.log logs/res50.log
 El informe da las medianas por ventana de 10 s y la parte del render que
 depende de los píxeles. Con esa cifra se elige el siguiente paso.
 
+Resultado (20 de diciembre): la resolución no sube los cuadros (9.9, 10.1 y
+9.9 por segundo con 100, 75 y 50). El hilo del juego está al 99 % de un núcleo
+y limita a unos 10 cuadros/s; deja `TUNA_SS_RES=100`. El paso 2 alivia el hilo
+del juego (ver `docs/OPTIMIZACION.md`).
+
 ### Español y renderizado en H700
 
 Al iniciar, el port pide español al juego de Wii. Usa los mensajes que ya incluye la copia europea SOUP01. Para volver al inglés añade `TUNA_SS_IDIOMA=en` a `tunaskyward/env.txt` y reinicia. Para español usa `TUNA_SS_IDIOMA=es` o quita la línea. El selector no escribe en la NAND ni cambia la región. Comprueba el título, los menús de archivo y un diálogo. La línea `[ss-lang] idioma=es SC=4` en `launcher.log` confirma la consulta del idioma.
