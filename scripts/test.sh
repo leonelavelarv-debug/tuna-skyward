@@ -16,6 +16,9 @@ python3 -m unittest discover -s tests
   "${CXX:-c++}" -std=c++17 -Wall -Werror -Itools/runtime tests/res_host.cpp -o "$tmp/res"
   "$tmp/res"
   echo "OK   resolución interna del EFB (TUNA_SS_RES)"
+  "${CXX:-c++}" -std=c++17 -O1 -Wall -Werror -pthread -Itools/runtime tests/gxhilo_host.cpp -o "$tmp/gxhilo"
+  "$tmp/gxhilo" >/dev/null
+  echo "OK   GX en su propio hilo (TUNA_SS_GXHILO): anillo, saltos, sync y cuadros"
 )
 if [ -d third_party/ss/config/SOUE01 ]; then
   python3 tools/ss_inventario.py third_party/ss/config/SOUE01 --md /tmp/ss_inventario.md

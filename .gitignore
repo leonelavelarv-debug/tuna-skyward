@@ -25,3 +25,5 @@ third_party/
 config/SOUP01/
 # mediciones de la consola (tools/rendimiento.py)
 logs/
+# perfiles PGO de la consola (compilar_aarch64.sh PGO=usar)
+pgo/

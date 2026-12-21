@@ -34,6 +34,7 @@ EFB = re.compile(r"\[ss-efb\] .*?render_ms p50=" + NUM + r" p95=" + NUM)
 RENDER = re.compile(r"\[ss-render\] modo=\d+ n=(\d+) ms_cuadro color=" + NUM + r" z=" + NUM +
                     r" xfb=" + NUM + r" formato=" + NUM + r" or=" + NUM + r" resto=" + NUM +
                     r".*? lotes=(\d+)")
+GXHILO = re.compile(r"\[ss-gxhilo\] cuadros=(\d+) paquetes=\d+ espera_juego_ms=" + NUM)
 PERFIL = re.compile(r'perfil "([^"]+)": \d+ muestras \(' + NUM + r" ms de CPU\)")
 PERFIL_SEG = 20.0   # port_tuna_prof_report(20.0) en host.cpp
 FUNCION = re.compile(r"^\[tuna-gx\]\s+(propio|incl\.)\s+" + NUM + r"%\s+(.+?)\s*$")
@@ -65,6 +66,8 @@ CAMPOS = (
     ("cpu_juego", "CPU hilo del juego (%)"),
     ("cpu_principal", "CPU hilo principal/render (%)"),
     ("cpu_preparación", "CPU hilo de preparación (%)"),
+    ("cpu_gx", "CPU hilo GX (%)"),
+    ("gxhilo_espera", "[ss-gxhilo] espera del juego por cuadro (ms)"),
     ("presenta_fps", "[ss-presenta] imágenes nuevas/s"),
     ("presenta_p95", "[ss-presenta] p95 intervalo (ms)"),
 )
@@ -131,6 +134,10 @@ class Arranque:
                 for campo, valor in zip(("color", "z", "xfb", "formato", "or", "resto"), m.groups()[1:7]):
                     self._anadir(campo, _f(valor))
                 self._anadir("lotes", int(m.group(8)) / n)
+                continue
+            m = GXHILO.search(linea)
+            if m:
+                self._anadir("gxhilo_espera", _f(m.group(2)) / max(1, int(m.group(1))))
                 continue
             m = PERFIL.search(linea)
             if m:

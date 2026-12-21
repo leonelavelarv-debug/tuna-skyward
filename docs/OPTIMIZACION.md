@@ -87,13 +87,64 @@ razonable es de 14 a 16 cuadros/s, cuando juego y render queden parejos en
 
 ### Paso 2: aliviar el hilo del juego
 
-| Palanca | Ahorro estimado | Riesgo |
-|---|---|---|
-| GX en su propio hilo: el juego escribe la FIFO y otro núcleo la interpreta y graba, con sincronía en `GXDrawDone`, tokens, `GXInvalidateVtxCache` y fin de cuadro | ~25 ms | alto: arreglos de vértices que el juego reescribe antes de que se graben |
-| Banderas del código traducido (`-O3`, LTO, perfil guiado) | 10 % a 30 % del código del juego | bajo, compilación más lenta |
-| Reverberación del audio fuera del hilo del juego | ~4 ms | bajo |
-| Caché de destinos en `InvokeIndirectCpu` | 2 a 3 ms | bajo |
-| Hash de arreglos solo cuando el juego los escribe | ~4 ms | medio |
+| Cambio | Cómo se activa | Ahorro esperado | Riesgo |
+|---|---|---|---|
+| GX en su propio hilo | `TUNA_SS_GXHILO=1` en `env.txt` | hasta ~25 ms por cuadro del hilo del juego | medio: algún detalle de un cuadro antes o después |
+| Ráfagas del pipe en bloque | siempre | poco (~1 ms) | bajo |
+| Reverberación del audio | `TUNA_SS_REVERB=0` en `env.txt` | ~4 ms | se pierde el eco de cuevas y templos |
+| Código traducido con `-O3` | `TRADUCIDO=O3` al compilar | pocos % | bajo; recompila todo el juego |
+| PGO del código traducido | `PGO=generar`, jugar, `PGO=usar` | 10 % a 20 % del código del juego | bajo; dos compilaciones completas |
+
+**GX en su propio hilo** (`tools/runtime/ss_gxhilo.h`). El juego escribe los
+comandos en un anillo de 32 MiB y sigue; el hilo `tuna-gx` los interpreta y
+graba en el mismo orden. El juego espera a ese hilo en `GXDrawDone`, al leer el
+token del PE y en cada `GXCopyDisp`, donde nunca va más de un cuadro adelante
+(como la GPU de la Wii). El draw done que marca el hilo GX llega al juego en el
+siguiente `GXFlush` o `GXCopyDisp`. Si algo se ve un cuadro desfasado (una
+malla que el juego deforma en la CPU, un objeto que parpadea), anótalo con el
+lugar. El registro muestra `[ss-gxhilo-inicio]` y cada 300 cuadros
+`[ss-gxhilo]` con lo que esperó el juego. Con `TUNA_PROFILE=1` aparece el hilo
+"gx" en el perfil. La línea "juego por cuadro: GX" pasa a medir el hilo GX.
+
+**Reverberación**. `AXFXReverbStdExpCallback` (el efecto estándar del AX)
+devuelve silencio con `TUNA_SS_REVERB=0`; el sonido directo no cambia.
+`[ss-reverb]` en el registro dice si está activa. Necesita la dirección de
+la función en `config/SOUP01/symbols.txt`; el informe de
+`preparar_runtime.sh` dice si la encontró.
+
+**Opciones del código traducido** (`scripts/compilar_aarch64.sh`). Cada
+combinación usa su propio volumen de Docker, así que la primera vez recompila
+todo el juego traducido (muchas horas con la emulación ARM) y la compilación
+normal queda intacta:
+
+1. `PGO=generar bash scripts/compilar_aarch64.sh`: binario instrumentado, más
+   lento. Despliégalo y juega 15 a 20 minutos variados (Celestia, Farone,
+   menús, combate). Guarda `skyward-pgo.profraw` cada 2 minutos en la carpeta
+   del port (`[ss-pgo]` en el registro).
+2. Copia `tunaskyward/skyward-pgo.profraw` a `pgo/` de `C:\tuna-skyward`.
+3. `TRADUCIDO=O3 PGO=usar bash scripts/compilar_aarch64.sh` y despliega.
+
+**Llamadas indirectas**: revisado, sin cambio. `InvokeIndirectCpu` ya busca en
+una tabla abierta a la mitad de llena (casi siempre una sola lectura); lo que
+aparece en el perfil es el salto en sí.
+
+### Cómo medir el paso 2
+
+Con `TUNA_PROFILE=1`, `TUNA_SS_RES=100` y el resto como en el paso 1, en el
+mismo lugar y recorrido:
+
+| Arranque | Cambios |
+|---|---|
+| `base.log` | `TUNA_SS_GXHILO=0`, `TUNA_SS_REVERB=1` |
+| `gxhilo.log` | `TUNA_SS_GXHILO=1` |
+| `gxhilo_sinreverb.log` | `TUNA_SS_GXHILO=1`, `TUNA_SS_REVERB=0` |
+
+```bash
+python3 tools/rendimiento.py logs/base.log logs/gxhilo.log logs/gxhilo_sinreverb.log
+```
+
+Si el hilo del juego baja del 99 % y los cuadros suben, el siguiente límite
+vuelve a ser el render (unos 70 ms). Después viene PGO.
 
 ## Hipótesis (descartada por el paso 1)
 

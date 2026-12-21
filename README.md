@@ -31,7 +31,8 @@ lleva sus símbolos a tu disco europeo.
 | 3.3 | Tuna GX reinterpreta el EFB al cambiar entre `RGB8_Z24` y `RGBA6_Z24` (como la Wii y Dolphin): el DOF guarda su máscara en esos bits; sin esto la escena salía en un recuadro | 0.7.3: corre en la consola (shader listo) pero el recuadro sigue |
 | 3.4 | Crypto++ con lista fija de `.cpp` en el `CMakeLists.txt` de la copia: dentro de Docker con emulación ARM el `file(GLOB)` salía vacío (`No SOURCES given to target: mkw_cryptopp`) | 0.7.4: compila |
 | 3.5 | Capturas de depuración de la consola (R3 con `TUNA_DEBUG=1`) en `tunaskyward/Capturas`, no en `/tmp` | 0.7.5 |
-| 9.1 | Fase de optimización: resolución interna fraccional (`TUNA_SS_RES`) y comparador de registros (`tools/rendimiento.py`) para saber si manda la GPU o la CPU | lista para medir en la consola |
+| 9.1 | Fase de optimización: resolución interna fraccional (`TUNA_SS_RES`) y comparador de registros (`tools/rendimiento.py`) para saber si manda la GPU o la CPU | medida: manda el hilo del juego |
+| 9.2 | GX en su propio hilo (`TUNA_SS_GXHILO`), reverberación opcional (`TUNA_SS_REVERB`), `-O3` y PGO del código traducido | lista para medir en la consola |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## Actualizar desde 0.7.5
@@ -85,6 +86,12 @@ Resultado (20 de diciembre): la resolución no sube los cuadros (9.9, 10.1 y
 9.9 por segundo con 100, 75 y 50). El hilo del juego está al 99 % de un núcleo
 y limita a unos 10 cuadros/s; deja `TUNA_SS_RES=100`. El paso 2 alivia el hilo
 del juego (ver `docs/OPTIMIZACION.md`).
+
+Paso 2 (listo para medir): `TUNA_SS_GXHILO=1` mueve GX a su propio hilo,
+`TUNA_SS_REVERB=0` quita la reverberación del audio, y `compilar_aarch64.sh`
+acepta `TRADUCIDO=O3` y `PGO=generar` / `PGO=usar` para el código traducido.
+Después de `preparar_runtime.sh` corre `scripts/compilar.sh --solo-manifiesto`
+(la reverberación es una sustitución nueva) y luego `compilar_aarch64.sh`.
 
 ### Español y renderizado en H700
 

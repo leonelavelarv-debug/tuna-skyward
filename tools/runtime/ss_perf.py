@@ -1,0 +1,318 @@
+"""Cambios de rendimiento de la fase de optimización (docs/OPTIMIZACION.md).
+
+ss_runtime.py los aplica a su copia del runtime y de tuna_gx. Cada uno es
+opcional: si una ancla no aparece, se avisa y la copia queda como antes.
+
+* Hilo GX (TUNA_SS_GXHILO=1, ver ss_gxhilo.h): pipe.cpp publica los bytes en
+  un anillo y el hilo "tuna-gx" corre gpu::process; gx_tuna.cpp espera a ese
+  hilo en draw done, token del PE y GXCopyDisp. Sin la variable, todo igual.
+  Las ráfagas del pipe (GX_HLE_FIFO_WriteBurst) van en bloque en los dos modos.
+* Opciones del código traducido (MKW_SS_TRADUCIDO_OPCIONES en
+  PublicProducts.cmake), para O3 y PGO desde compilar_aarch64.sh.
+* Perfil PGO: host.cpp lo guarda cada 2 minutos si el binario está
+  instrumentado (ss_pgo.h).
+* Reverberación (TUNA_SS_REVERB=0): AXFXReverbStdExpCallback devuelve silencio.
+"""
+import os
+import re
+
+
+def _rd(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _wr(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def apply_edits(code, edits):
+    """Aplica (vieja, nueva) en orden. Devuelve (código, None) o (original, primera ancla que falta)."""
+    work = code
+    for old, new in edits:
+        if work.count(old) != 1:
+            return code, old.strip().splitlines()[0]
+        work = work.replace(old, new)
+    return work, None
+
+
+# --------------------------------------------------------------- hilo GX --
+GXHILO_PIPE_EDITS = (
+    ('#include "tuna_gx.h"\n',
+     '#include "tuna_gx.h"\n#include "ss_gxhilo.h"\n\n#ifdef __linux__\n#include <pthread.h>\n#endif\n'),
+    ('bool sInFlush;\n}  // namespace\n',
+     """bool sInFlush;
+
+// tuna-skyward: hilo GX (TUNA_SS_GXHILO).
+constexpr size_t kSsRingSize = 32u << 20;
+size_t ssGxProcess(const uint8_t* data, size_t len) {
+    PortHostAllocScope hostAlloc;
+    int64_t t0 = port_host_time_ns();
+    size_t used = gpu::process(data, len, false);
+    port_perf_record(port_host_time_ns() - t0);
+    return used;
+}
+}  // namespace
+
+extern "C" __attribute__((weak)) void port_tuna_prof_thread(const char* name);
+
+namespace {
+void ssGxThreadInit() {
+#ifdef __linux__
+    pthread_setname_np(pthread_self(), "tuna-gx");
+#endif
+    if (port_tuna_prof_thread) port_tuna_prof_thread("gx");
+}
+}  // namespace
+"""),
+    ('extern "C" void __PortGXFifoFlush(void) {\n    if (!sStaging || sInFlush) return;\n',
+     """extern "C" void __PortGXFifoFlush(void) {
+    if (ss_gxhilo::active()) {
+        ss_gxhilo::pipe().publish(__PortGXFifoPtr, __PortGXFifoLimit);
+        return;
+    }
+    if (!sStaging || sInFlush) return;
+"""),
+    ('extern "C" void __PortGXFifoOverflow(void) {\n',
+     """extern "C" void __PortGXFifoOverflow(void) {
+    if (ss_gxhilo::active()) {
+        ss_gxhilo::pipe().overflow(__PortGXFifoPtr, __PortGXFifoLimit);
+        return;
+    }
+"""),
+    ('extern "C" void tuna_gx_init(void) {\n    if (sStaging) return;\n',
+     """extern "C" void tuna_gx_init(void) {
+    if (sStaging) return;
+    if (ss_gxhilo::requested()) {
+        gpu::gArraysBigEndian = true;  // memoria del invitado: big-endian
+        port_gx_use_recorder_backend();
+        sStaging = (uint8_t*)port_host_alloc(kSsRingSize, 64);
+        ss_gxhilo::pipe().start(sStaging, kSsRingSize, ssGxProcess, ssGxThreadInit, __PortGXFifoPtr, __PortGXFifoLimit);
+        port_log("[ss-gxhilo-inicio] GX en su propio hilo, anillo de %zu MiB", kSsRingSize >> 20);
+        return;
+    }
+"""),
+    ('extern "C" void tuna_gx_pipe_bytes(const uint8_t* data, size_t n) {\n'
+     '    for (size_t i = 0; i < n; i++) __PortGXFifo_u8(data[i]);\n}\n',
+     """extern "C" void tuna_gx_pipe_bytes(const uint8_t* data, size_t n) {
+    // tuna-skyward: en bloque, hasta el límite de la FIFO cada vez.
+    while (n) {
+        const ptrdiff_t room = __PortGXFifoLimit - __PortGXFifoPtr;
+        if (room <= 0) {
+            __PortGXFifoOverflow();
+            continue;
+        }
+        const size_t k = n < (size_t)room ? n : (size_t)room;
+        memcpy(__PortGXFifoPtr, data, k);
+        __PortGXFifoPtr += k;
+        data += k;
+        n -= k;
+        __PortGXFifoCheck();
+    }
+}
+"""),
+    ('extern "C" void tuna_gx_end_frame(void) {\n',
+     """extern "C" void tuna_gx_end_frame(void) {
+    if (ss_gxhilo::active()) {
+        ss_gxhilo::pipe().op(__PortGXFifoPtr, __PortGXFifoLimit, port_gx_recorder_end_frame);
+        return;
+    }
+"""),
+    ('extern "C" uint64_t tuna_gx_recording_frame(void) { return port_gx_recording_frame(); }\n',
+     """extern "C" uint64_t tuna_gx_recording_frame(void) { return port_gx_recording_frame(); }
+
+// tuna-skyward: sincronía con el hilo GX (no hacen nada sin TUNA_SS_GXHILO).
+extern "C" int tuna_gx_async(void) { return ss_gxhilo::active() ? 1 : 0; }
+
+extern "C" void tuna_gx_sync(void) {
+    if (ss_gxhilo::active()) ss_gxhilo::pipe().sync(__PortGXFifoPtr, __PortGXFifoLimit);
+}
+
+extern "C" void tuna_gx_frame_boundary(void) {
+    if (!ss_gxhilo::active()) return;
+    ss_gxhilo::pipe().frame(__PortGXFifoPtr, __PortGXFifoLimit);
+    static unsigned frames = 0;
+    if (++frames % 300 == 0) {
+        const ss_gxhilo::Pipe::Stats st = ss_gxhilo::pipe().takeStats();
+        port_log("[ss-gxhilo] cuadros=300 paquetes=%llu espera_juego_ms=%.1f sync=%llu vueltas=%llu a_medias=%llu",
+                 (unsigned long long)st.packets, st.waitNs / 1e6, (unsigned long long)st.syncs,
+                 (unsigned long long)st.wraps, (unsigned long long)st.carries);
+    }
+}
+"""),
+)
+
+GXHILO_HEADER_EDITS = (
+    ('void tuna_gx_flush(void);\n',
+     """void tuna_gx_flush(void);
+
+// tuna-skyward (TUNA_SS_GXHILO): 1 si GX corre en su propio hilo; esperar a
+// que procese todo lo mandado; límite de un cuadro de adelanto (GXCopyDisp).
+int tuna_gx_async(void);
+void tuna_gx_sync(void);
+void tuna_gx_frame_boundary(void);
+"""),
+)
+
+
+def gxhilo_tuna(src):
+    """{ruta relativa en tuna_gx: código} para pipe.cpp y tuna_gx.h, o (None, motivo)."""
+    out = {}
+    for rel, edits in (("src/pipe.cpp", GXHILO_PIPE_EDITS), ("include/tuna_gx.h", GXHILO_HEADER_EDITS)):
+        path = os.path.join(src, *rel.split("/"))
+        if not os.path.isfile(path):
+            return None, rel
+        code, missing = apply_edits(_rd(path), edits)
+        if missing:
+            return None, "%s: %s" % (rel, missing)
+        out[rel] = code
+    return out, None
+
+
+GXHILO_RUNTIME_EDITS = (
+    ('extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes) {\n'
+     '    for (uint32_t i = 0; i < sizeBytes; i++) pipeWrite(data[i], 1);\n}\n',
+     """extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes) {
+    // tuna-skyward: en bloque si no se está grabando una lista de display.
+    if (!sDl.active) {
+        if (!sMemoryBound) bindMemory();
+        tuna_gx_pipe_bytes(data, sizeBytes);
+        return;
+    }
+    for (uint32_t i = 0; i < sizeBytes; i++) pipeWrite(data[i], 1);
+}
+"""),
+    ('    if (!isGxReg(addr)) return false;\n    refreshGxRegs();\n    const uint32_t off = addr - kGxRegBase;\n',
+     """    if (!isGxReg(addr)) return false;
+    // tuna-skyward: el token del PE es del hilo GX: esperar a que termine.
+    if (((addr - kGxRegBase) & ~3u) == 0x100Cu) tuna_gx_sync();
+    refreshGxRegs();
+    const uint32_t off = addr - kGxRegBase;
+"""),
+    ('    tuna_gx_flush();\n    TunaGx_AfterFlush();\n    GX__FinishInterruptHandler_8016ed94();\n}\n',
+     """    tuna_gx_flush();
+    tuna_gx_sync();  // tuna-skyward: con el hilo GX, esperar a que termine
+    TunaGx_AfterFlush();
+    GX__FinishInterruptHandler_8016ed94();
+}
+"""),
+)
+GXHILO_COPYDISP_RX = re.compile(r'(    MKW_GUEST_NEXT\([0-9A-Fa-f]{8}\)\(ctx\);\n    if \(!sDl\.active\) \{\n)')
+GXHILO_COPYDISP_NEW = """        // tuna-skyward: con el hilo GX, no más de un cuadro de adelanto, y el
+        // draw done que el hilo GX ya marcó llega como interrupción.
+        if (tuna_gx_async()) {
+            tuna_gx_frame_boundary();
+            TunaGx_AfterFlush();
+            if (sFinishPending.load() && OS_HLE_InterruptsEnabled()) GX__FinishInterruptHandler_8016ed94();
+        }
+"""
+
+
+def gxhilo_runtime(dst_rt):
+    """hle/gx_tuna/gx_tuna.cpp del runtime del juego. Devuelve el estado para el informe."""
+    path = os.path.join(dst_rt, "src", "hle", "gx_tuna", "gx_tuna.cpp")
+    if not os.path.isfile(path):
+        return "sin cambiar (no hay hle/gx_tuna/gx_tuna.cpp)"
+    code = _rd(path)
+    if "tuna_gx_frame_boundary" in code:
+        return "ya estaba"
+    work, missing = apply_edits(code, GXHILO_RUNTIME_EDITS)
+    if missing:
+        return "**no aplicado**: gx_tuna.cpp cambió (%s)" % missing
+    if len(GXHILO_COPYDISP_RX.findall(work)) != 1:
+        return "**no aplicado**: gx_tuna.cpp cambió (GXCopyDisp)"
+    work = GXHILO_COPYDISP_RX.sub(lambda m: m.group(1) + GXHILO_COPYDISP_NEW, work)
+    _wr(path, work)
+    return "draw done, token del PE y GXCopyDisp esperan al hilo GX (TUNA_SS_GXHILO=1); ráfagas en bloque"
+
+
+# ------------------------------------------------- código traducido / PGO --
+TRADUCIDO_OLD = "        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} -fno-slp-vectorize -w -pipe\n"
+TRADUCIDO_NEW = ("        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} -fno-slp-vectorize -w -pipe\n"
+                 "        # tuna-skyward: O3 o PGO desde scripts/compilar_aarch64.sh (van después: ganan)\n"
+                 "        ${MKW_SS_TRADUCIDO_OPCIONES}\n")
+TRADUCIDO_CACHE = ('function(mkw_apply_translated_compile_options target)\n',
+                   'set(MKW_SS_TRADUCIDO_OPCIONES "" CACHE STRING\n'
+                   '    "tuna-skyward: opciones extra del código traducido (lista de CMake)")\n\n'
+                   'function(mkw_apply_translated_compile_options target)\n')
+
+
+def traducido_cmake(dst_rt):
+    path = os.path.join(dst_rt, "cmake", "PublicProducts.cmake")
+    if not os.path.isfile(path):
+        return "sin cambiar (no hay cmake/PublicProducts.cmake)"
+    code = _rd(path)
+    if "MKW_SS_TRADUCIDO_OPCIONES" in code:
+        return "ya estaba"
+    work, missing = apply_edits(code, ((TRADUCIDO_OLD, TRADUCIDO_NEW), TRADUCIDO_CACHE))
+    if missing:
+        return "**no aplicado**: PublicProducts.cmake cambió (%s)" % missing
+    _wr(path, work)
+    return "MKW_SS_TRADUCIDO_OPCIONES (O3, PGO)"
+
+
+PGO_HOST_EDITS = (
+    ('#include "gl_shadergen.h"\n', '#include "gl_shadergen.h"\n#include "ss_pgo.h"\n'),
+    ('    port_tuna_prof_thread("principal");\n',
+     '    port_tuna_prof_thread("principal");\n    ss_pgo::start();\n'),
+    ('        port_tuna_prof_report(20.0);\n',
+     '        port_tuna_prof_report(20.0);\n        ss_pgo::tick();\n'),
+)
+
+
+def pgo_host(host_text):
+    """host.cpp con el volcado del perfil PGO. (texto, None) o (original, motivo)."""
+    return apply_edits(host_text, PGO_HOST_EDITS)
+
+
+# ---------------------------------------------------------- reverberación --
+REVERB_NAMES = ("AXFXReverbStdExpCallback",)
+REVERB_CPP = r"""
+#include "guest_function_imports.h"
+#include <cstring>
+// tuna-skyward: TUNA_SS_REVERB=0 quita la reverberación estándar del AX
+// (~4 ms por cuadro en el hilo del juego). El callback recibe
+// AXFX_BUFFERUPDATE: tres punteros (izquierda, derecha, surround) a 96
+// muestras int32 del bus auxiliar; en silencio no hay señal con efecto.
+namespace {
+[[maybe_unused]] bool TunaSSReverbOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("TUNA_SS_REVERB");
+        const bool r = !(v && !std::strcmp(v, "0"));
+        std::fprintf(stderr, "[ss-reverb] reverberacion=%s\n", r ? "si" : "no");
+        return r;
+    }();
+    return on;
+}
+}
+"""
+REVERB_FUNC = """extern "C" void TunaSS_Reverb_%(a)08x(CpuContext* ctx) {
+    if (TunaSSReverbOn()) {
+        static const ::GuestFunctions::Entry next = ::GuestFunctions::NextTranslation(0x%(a)08Xu);
+        next(ctx);
+        return;
+    }
+    const uint32_t update = static_cast<uint32_t>(ctx->gpr[3]);
+    for (uint32_t i = 0; i < 3; i++) {
+        const uint32_t buffer = Memory::Read32(update + 4 * i);
+        if (uint8_t* p = buffer ? static_cast<uint8_t*>(Memory::GetPointer(buffer, 96 * 4)) : nullptr)
+            std::memset(p, 0, 96 * 4);
+    }
+}"""
+REVERB_REG = 'REGISTER_NATIVE_WRAPPER_AS(0x%(a)08X, TunaSS_Reverb_%(a)08x, "TunaSS_Reverb_%(a)08x");'
+
+
+def reverb_parts(found, taken):
+    """(código, registro, informe) para la envoltura de la reverberación.
+
+    found: {nombre: [direcciones]} de symbols.txt; taken: direcciones ya sustituidas."""
+    for name in REVERB_NAMES:
+        addrs = found.get(name, [])
+        if len(addrs) != 1:
+            continue
+        a = addrs[0]
+        if a in taken:
+            return "", "", (name, "ya la sustituye %s" % ", ".join(taken[a]))
+        return REVERB_FUNC % {"a": a}, REVERB_REG % {"a": a}, (name, "%08X (TUNA_SS_REVERB)" % a)
+    return "", "", (REVERB_NAMES[0], "sin dirección confirmada: TUNA_SS_REVERB no hace nada")

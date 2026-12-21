@@ -46,6 +46,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hle_remap  # noqa: E402
 import ss_input  # noqa: E402
+import ss_perf  # noqa: E402
 
 
 def _rd(path):
@@ -1531,11 +1532,23 @@ def patch_tuna_gx_alpha(dst_rt, ws):
             print("AVISO: TUNA_SS_RES desactivado por cambio en host.cpp:", motivo)
         else:
             patched["host.cpp"] = text
+    extra, motivo = ss_perf.gxhilo_tuna(src)
+    if motivo:
+        print("AVISO: TUNA_SS_GXHILO desactivado por cambio en tuna_gx:", motivo)
+        extra = {}
+    if "host.cpp" in patched:
+        text, motivo = ss_perf.pgo_host(patched["host.cpp"])
+        if motivo:
+            print("AVISO: sin volcado del perfil PGO (host.cpp cambió):", motivo)
+        else:
+            patched["host.cpp"] = text
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h", "ss_res.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h", "ss_res.h", "ss_gxhilo.h", "ss_pgo.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
+    for rel, code in extra.items():
+        _wr(os.path.join(dst, *rel.split("/")), code)
     _wr(cmake, GX_CMAKE_RX.sub(lambda m: GX_CMAKE_NEW, ctext))
     return "copia propia en tuna_gx/: texturas GPU, alfa 1 en RGB8, RGB8 <-> RGBA6, copias Z24 por canal, OR RGB8 y niebla con Z texture"
 
@@ -2190,9 +2203,18 @@ def write_ss_hle(dst_rt, symbols, juego, pid, taken):
         funcs.append('extern "C" void %s_%08x(CpuContext* ctx) {\n    %s\n}' % (native, addrs[0], body))
         regs.append("PPC_NATIVE_OVERRIDE_VOID(%08X, %s_%08x, (CpuContext* ctx), (ctx));" % (addrs[0], native, addrs[0]))
         rep.append((name, "%08X" % addrs[0]))
+    reverb_found = {}
+    for addr, name, _size, typ in hle_remap.read_symbols(symbols):
+        if typ == "function" and name in ss_perf.REVERB_NAMES:
+            reverb_found.setdefault(name, []).append(addr)
+    rfunc, rreg, rrep = ss_perf.reverb_parts(reverb_found, taken)
+    rep.append(rrep)
+    if rfunc:
+        funcs.append(rfunc)
+        regs.append(rreg)
     with open(os.path.join(dst_rt, "src", "hle", "os", "tuna_ss_%s.cpp" % pid), "w", encoding="utf-8") as fh:
         head = SS_CPP.split("{funcs}")[0].replace("{{", "{").replace("}}", "}").replace("{juego}", juego)
-        fh.write(head + LANG_CPP + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
+        fh.write(head + LANG_CPP + (ss_perf.REVERB_CPP if rfunc else "") + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
     return rep
 
 
@@ -2286,6 +2308,11 @@ def main(argv=None):
     gxm2 = patch_gx_mem2(dst_rt)
     nmove = patch_nand_move(dst_rt)
     gxalpha = patch_tuna_gx_alpha(dst_rt, a.workspace)
+    gxhilo = ss_perf.gxhilo_runtime(dst_rt)
+    traducido = ss_perf.traducido_cmake(dst_rt)
+    for what, state in (("TUNA_SS_GXHILO", gxhilo), ("opciones del código traducido", traducido)):
+        if state.startswith(("**no", "sin cambiar")):
+            print("AVISO: %s: %s" % (what, state))
     nandpub = patch_nand_publish(dst_rt)
     cryptopp = patch_cryptopp_list(dst_rt)
     if a.estricto:
@@ -2337,6 +2364,8 @@ def main(argv=None):
           "| MEM2 de Tuna GX | %s |" % gxm2,
           "| NANDMove | %s |" % nmove,
           "| alfa del EFB en RGB8_Z24 (Tuna GX) | %s |" % gxalpha,
+          "| hilo GX (TUNA_SS_GXHILO) en gx_tuna.cpp | %s |" % gxhilo,
+          "| opciones del código traducido (O3, PGO) | %s |" % traducido,
           "| NAND en exFAT (setting.txt de la consola) | %s |" % nandpub,
           "| Crypto++ en Docker ARM (CMakeLists.txt) | %s |" % cryptopp,
           "| StaticR.rel de MKW | %s |" % staticr,

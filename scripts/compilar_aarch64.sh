@@ -15,6 +15,13 @@
 #   SHARD_JOBS=n    de ellas, cuántas del juego traducido (1 por cada 3 GB de
 #                   memoria de Docker): bájalo si Docker se queda sin memoria
 #   TUNA_LIMPIAR=1  borra el volumen y empieza de cero
+#   TRADUCIDO=O3    el código traducido con -O3 (por omisión -O2, el de WiiCompiled)
+#   PGO=generar     binario instrumentado: juega 10-20 min y copia
+#                   tunaskyward/skyward-pgo.profraw de la consola a pgo/ de la PC
+#   PGO=usar        recompila con ese perfil (PGO_PERFIL=ruta, por omisión
+#                   pgo/skyward-pgo.profraw de tuna-skyward)
+#   Cada combinación tiene su propio volumen de Docker (la primera vez de cada
+#   una recompila todo el juego traducido); la de siempre no se toca.
 # Sale: <tuna-kart>/build-skyward-aarch64/tunaskyward (+ sus archivos).
 # Después (PowerShell): scripts\desplegar_knulli.ps1
 set -euo pipefail
@@ -27,6 +34,24 @@ PID="skyward-$(echo "$JUEGO" | tr 'A-Z' 'a-z')"
 RT="runtime-$PID"
 GEN="generated-$PID"
 SALIDA=build-skyward-aarch64
+TRADUCIDO="${TRADUCIDO:-O2}"
+PGO="${PGO:-no}"
+PGO_PERFIL="${PGO_PERFIL:-$SKYROOT/pgo/skyward-pgo.profraw}"
+case "$TRADUCIDO" in O2|O3) ;; *) echo "TRADUCIDO debe ser O2 u O3"; exit 1;; esac
+case "$PGO" in no|generar|usar) ;; *) echo "PGO debe ser no, generar o usar"; exit 1;; esac
+OPC=""        # opciones extra del código traducido (lista de CMake)
+LINKX=""      # opciones extra del enlazador
+VARIANTE=""
+if [ "$TRADUCIDO" = O3 ]; then OPC="-O3"; VARIANTE="-o3"; fi
+if [ "$PGO" = generar ]; then
+  OPC="${OPC:+$OPC;}-fprofile-generate"; LINKX="-fprofile-generate"; VARIANTE="$VARIANTE-pgo-generar"
+elif [ "$PGO" = usar ]; then
+  [ -s "$PGO_PERFIL" ] || { echo "falta el perfil $PGO_PERFIL (cópialo de la consola: tunaskyward/skyward-pgo.profraw)"; exit 1; }
+  PGO_PERFIL="$(cd "$(dirname "$PGO_PERFIL")" && pwd)/$(basename "$PGO_PERFIL")"
+  # El nombre lleva la huella del perfil: un perfil nuevo cambia la opción y recompila.
+  PGO_HUELLA="$(sha256sum "$PGO_PERFIL" | cut -c1-12)"
+  OPC="${OPC:+$OPC;}-fprofile-use=/build/skyward-$PGO_HUELLA.profdata"; VARIANTE="$VARIANTE-pgo-usar"
+fi
 command -v docker >/dev/null || { echo "falta Docker (Docker Desktop con integración WSL, como para Tuna Kart)"; exit 1; }
 [ -d "$WS/$RT/src" ] || { echo "falta $WS/$RT: corre scripts/preparar_runtime.sh"; exit 1; }
 grep -q 'menu relativo Galaxy 2' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp" && grep -q 'SSEventLocked(ev)' "$WS/$RT/src/hle/input/pad.cpp" \
@@ -42,6 +67,10 @@ GXDIR="$WS/$RT/tuna_gx"
   || { echo "Falta el renderizador H700. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 [ -s "$GXDIR/src/ss_res.h" ] && grep -q 'ss_res::size' "$GXDIR/src/host.cpp" \
   || { echo "Falta la resolución interna (TUNA_SS_RES). Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+if [ -n "$OPC" ]; then
+  grep -q 'MKW_SS_TRADUCIDO_OPCIONES' "$WS/$RT/cmake/PublicProducts.cmake" \
+    || { echo "Falta MKW_SS_TRADUCIDO_OPCIONES (TRADUCIDO/PGO). Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+fi
 lang=$(grep 'PPC_NATIVE_OVERRIDE_VOID(.*TunaSS_Idioma_' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp") \
   || { echo "Falta el selector de idioma. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 stamp="$WS/$GEN/build_shards/tuna-idioma.txt"
@@ -71,15 +100,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 DOCKER
 fi
 
-VOL=tuna-skyward-aarch64
+if [ "$PGO" != no ]; then
+  # El perfil necesita la biblioteca de perfiles de clang y llvm-profdata.
+  BASE="$IMG"
+  IMG=tuna-skyward-pgo-arm64
+  if ! docker image inspect "$IMG" >/dev/null 2>&1; then
+    docker build --platform linux/arm64 -t "$IMG" - <<DOCKER
+FROM $BASE
+RUN apt-get update && apt-get install -y --no-install-recommends libclang-rt-18-dev llvm-18 && rm -rf /var/lib/apt/lists/*
+DOCKER
+  fi
+fi
+
+VOL=tuna-skyward-aarch64$VARIANTE
+echo "== código traducido: -$TRADUCIDO, PGO $PGO (volumen $VOL)"
 if [ "${TUNA_LIMPIAR:-0}" = 1 ]; then docker volume rm -f "$VOL" >/dev/null 2>&1 || true; fi
 docker volume create "$VOL" >/dev/null
 echo "== compilando Skyward Sword para la RG35XX H; emulando ARM la primera vez tarda muchas horas"
 date
 # Tuna Kart se monta en la misma ruta que en WSL: el manifiesto de la
 # traducción trae rutas absolutas.
-docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -v "$SKYROOT/tools/ayuda:/ayuda:ro" -w "$WS" \
+PGOMOUNT=()
+[ "$PGO" = usar ] && PGOMOUNT=(-v "$PGO_PERFIL:/pgo/skyward-pgo.profraw:ro")
+docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -v "$SKYROOT/tools/ayuda:/ayuda:ro" "${PGOMOUNT[@]}" -w "$WS" \
   -e WS="$WS" -e ROOT="$ROOT" -e RT="$RT" -e GEN="$GEN" -e GXDIR="$GXDIR" -e SALIDA="$SALIDA" \
+  -e OPC="$OPC" -e LINKX="$LINKX" -e PGO="$PGO" -e PGO_HUELLA="${PGO_HUELLA:-}" \
   -e JOBS="${JOBS:-}" -e SHARD_JOBS="${SHARD_JOBS:-}" "$IMG" bash -c '
   set -eo pipefail
   J=${JOBS:-$(nproc)}
@@ -87,9 +132,15 @@ docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -v "$SK
   SJ=${SHARD_JOBS:-$(( MEM_GB / 3 ))}
   [ "$SJ" -ge 1 ] || SJ=1
   echo "núcleos $(nproc), memoria ${MEM_GB} GB: $J compilaciones a la vez, $SJ del juego traducido"
+  if [ "$PGO" = usar ]; then
+    P=/build/skyward-$PGO_HUELLA.profdata
+    [ -s "$P" ] || llvm-profdata-18 merge -o "$P" /pgo/skyward-pgo.profraw
+    echo "perfil PGO: $P ($(du -h "$P" | cut -f1))"
+  fi
   cmake -G Ninja -S "$WS/$RT" -B /build -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-        -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-18 -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld-18 \
+        -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld-18${LINKX:+ $LINKX}" -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld-18 \
+        -DMKW_SS_TRADUCIDO_OPCIONES="$OPC" \
         -DMKW_TUNA_GX=ON -DMKW_BUILD_PRODUCTS=ON -DMKW_AARCH64_CPU=cortex-a53 \
         -DTUNA_GX_DIR="$GXDIR" \
         -DMKW_ENABLE_OPENXR=OFF -DMKW_ENABLE_VOICECHAT=OFF -DMKW_TRANSLATED_COMPILE_JOBS=$SJ \
@@ -116,7 +167,10 @@ docker run --rm --platform linux/arm64 -v "$ROOT:$ROOT" -v "$VOL:/build" -v "$SK
   for f in dsp_coef.bin cacert.pem; do [ -f "$D/$f" ] && cp "$D/$f" "$O/"; done
   [ -d "$D/wii_bootstrap" ] && rm -rf "$O/wii_bootstrap" && cp -r "$D/wii_bootstrap" "$O/"
   file "$O/tunaskyward" 2>/dev/null || true
-  echo "listo: $SALIDA/tunaskyward ($(du -h "$O/tunaskyward" | cut -f1))"
+  echo "listo: $SALIDA/tunaskyward ($(du -h "$O/tunaskyward" | cut -f1)), código traducido ${OPC:-sin opciones extra}"
+  if [ "$PGO" = generar ]; then
+    echo "binario INSTRUMENTADO (más lento): juega 10-20 min variados y trae tunaskyward/skyward-pgo.profraw a pgo/ de la PC"
+  fi
 '
 python3 "$SKYROOT/tools/ayuda/paginas.py" "$ROOT/$SALIDA/ayuda-mpls"
 date
