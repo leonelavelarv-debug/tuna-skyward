@@ -40,6 +40,8 @@ GXDIR="$WS/$RT/tuna_gx"
   && [ -s "$GXDIR/src/ss_copies.h" ] && grep -q 'ss_copies::direct' "$GXDIR/src/gl_renderer.cpp" \
   && grep -q 'ss_render::profile.finish' "$GXDIR/src/gl_renderer.cpp" \
   || { echo "Falta el renderizador H700. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
+[ -s "$GXDIR/src/ss_res.h" ] && grep -q 'ss_res::size' "$GXDIR/src/host.cpp" \
+  || { echo "Falta la resolución interna (TUNA_SS_RES). Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 lang=$(grep 'PPC_NATIVE_OVERRIDE_VOID(.*TunaSS_Idioma_' "$WS/$RT/src/hle/os/tuna_ss_$PID.cpp") \
   || { echo "Falta el selector de idioma. Ejecuta scripts/preparar_runtime.sh"; exit 1; }
 stamp="$WS/$GEN/build_shards/tuna-idioma.txt"

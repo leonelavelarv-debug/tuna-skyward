@@ -20,6 +20,36 @@ En FILA bajó el tiempo de las copias en 9.85 ms y subió el de las conversiones
 en 8.47 ms. El costo se movió de una llamada a otra. Eso pasa cuando el
 controlador espera a la GPU: la llamada que espera cambia, pero la espera sigue.
 
+## Primeras mediciones (20 de diciembre)
+
+Dos arranques de 20 a 25 minutos con el `env.txt` de la fase. El binario
+todavía no tenía `TUNA_SS_RES`: los dos usaron el EFB de 640 × 528 y no hay
+línea `[ss-res-inicio]`. Aun así dejan dos datos claros:
+
+| Medida (mediana por ventana de 10 s) | 15:59 | 16:24 |
+|---|---|---|
+| Cuadros nuevos por segundo | 10.2 | 10.0 |
+| Render por cuadro | 72 ms | 95 ms |
+| Copias de color (21 por cuadro) | 44 ms | 64 ms |
+| Dibujos y resto (unos 410 lotes) | 22 ms | 24 ms |
+| Cambios de formato (FETCH) | 0.3 ms | 0.3 ms |
+| Juego: GX (intérprete y grabación) | 24 ms | 26 ms |
+| Preparación (otro hilo) | 23 ms | 25 ms |
+| Esperas del juego al render | 0 | 0 |
+
+1. **Las copias de color son dos tercios del render.** Cada una cuesta de 2 a
+   3 ms aunque copie un cuadro de 32 × 32. Es el costo de cerrar la pasada del
+   EFB completo, no el de la copia. Esto apoya la hipótesis de abajo.
+2. **El hilo del juego también es un techo de unos 10 cuadros/s.** Con el render
+   en 66 ms (daría 15 cuadros/s) el juego siguió entregando 10.7 y nunca esperó
+   al render. Bajar solo el render no basta para pasar de 10: hay que saber en
+   qué gasta el juego sus ~95 ms por cuadro (24 son del intérprete GX).
+
+Siguiente medición: los tres arranques de `TUNA_SS_RES` (100, 75, 50) con
+`TUNA_PROFILE=1`. El perfil muestra cada 20 s cuánto CPU usa cada hilo
+("juego", "principal", "preparación") y sus funciones más caras;
+`tools/rendimiento.py` añade el uso de CPU a la tabla.
+
 ## Hipótesis
 
 La Mali-G31 dibuja por bloques. Cada copia del EFB y cada cambio de formato

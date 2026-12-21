@@ -34,6 +34,8 @@ EFB = re.compile(r"\[ss-efb\] .*?render_ms p50=" + NUM + r" p95=" + NUM)
 RENDER = re.compile(r"\[ss-render\] modo=\d+ n=(\d+) ms_cuadro color=" + NUM + r" z=" + NUM +
                     r" xfb=" + NUM + r" formato=" + NUM + r" or=" + NUM + r" resto=" + NUM +
                     r".*? lotes=(\d+)")
+PERFIL = re.compile(r'perfil "([^"]+)": \d+ muestras \(' + NUM + r" ms de CPU\)")
+PERFIL_SEG = 20.0   # port_tuna_prof_report(20.0) en host.cpp
 PRESENTA = re.compile(r"\[ss-presenta\] .*? fps=" + NUM + r" .*?intervalos=(\d+) p95_ms=(\d+)")
 
 CAMPOS = (
@@ -55,6 +57,9 @@ CAMPOS = (
     ("or", "[ss-render] OR (ms)"),
     ("resto", "[ss-render] dibujos y resto (ms)"),
     ("lotes", "[ss-render] lotes por cuadro"),
+    ("cpu_juego", "CPU hilo del juego (%)"),
+    ("cpu_principal", "CPU hilo principal/render (%)"),
+    ("cpu_preparación", "CPU hilo de preparación (%)"),
     ("presenta_fps", "[ss-presenta] imágenes nuevas/s"),
     ("presenta_p95", "[ss-presenta] p95 intervalo (ms)"),
 )
@@ -115,6 +120,10 @@ class Arranque:
                     self._anadir(campo, _f(valor))
                 self._anadir("lotes", int(m.group(8)) / n)
                 continue
+            m = PERFIL.search(linea)
+            if m:
+                self._anadir("cpu_" + m.group(1), 100.0 * _f(m.group(2)) / (PERFIL_SEG * 1000.0))
+                continue
             m = PRESENTA.search(linea)
             if m and int(m.group(2)) > 0:
                 self._anadir("presenta_fps", _f(m.group(1)))
@@ -135,6 +144,12 @@ class Arranque:
             valores = valores[saltar_bloques:]
             if valores:
                 out[campo] = statistics.median(valores)
+        # Techo del juego: en el cuarto de ventanas con el render más rápido,
+        # ¿entrega el juego más cuadros? Si no, el hilo del juego también limita.
+        rapidas = sorted(vs, key=lambda v: v["render_ms"])[:max(1, len(vs) // 4)]
+        if len(vs) >= 8:
+            out["rapidas_render_ms"] = statistics.median(v["render_ms"] for v in rapidas)
+            out["rapidas_juego"] = statistics.median(v["grabados"] for v in rapidas)
         return out
 
 
@@ -152,6 +167,13 @@ def diagnostico(r):
         partes.append("el juego no entrega más cuadros: el límite está en el hilo del juego")
     else:
         partes.append("hay margen: revisa swap y presentación")
+    rr, rj = r.get("rapidas_render_ms"), r.get("rapidas_juego")
+    if rr and rj and r.get("esperas", 0) < 0.5 and 1000.0 / rr > 1.2 * rj and rj <= 1.1 * r.get("grabados", rj):
+        partes.append("aun con el render más rápido (%.0f ms, daría %.1f/s) el juego entrega %.1f cuadros/s: "
+                      "el hilo del juego también es un techo" % (rr, 1000.0 / rr, rj))
+    cj = r.get("cpu_juego")
+    if cj is not None:
+        partes.append("el hilo del juego usa el %.0f %% de un núcleo" % cj)
     return "; ".join(partes)
 
 

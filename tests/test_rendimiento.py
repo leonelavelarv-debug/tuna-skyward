@@ -53,6 +53,25 @@ class Rendimiento(unittest.TestCase):
         self.assertIn("80 % del render depende de los píxeles", salida.getvalue())
         self.assertIn("menos pasadas", salida.getvalue())
 
+    def test_techo_del_juego_y_perfil(self):
+        # Render de 60 a 95 ms pero el juego siempre da 10 cuadros/s, sin esperas.
+        lineas = []
+        for i in range(12):
+            render = 60.0 + 3 * i
+            lineas += [
+                "[tuna-gx] pantalla 30.0 fps, cuadros del juego grabados 10.0/s, renderizados 10.0/s, "
+                "esperas al renderer 0.0/s",
+                "[tuna-gx] hilo principal por vuelta: update 0.1, render %.1f por cuadro nuevo (máx 99.0), "
+                "presentar 0.3, swap 0.3 (máx 1.0) ms" % render,
+            ]
+            if i % 2:
+                lineas.append('[tuna-gx] perfil "juego": 9700 muestras (19400 ms de CPU)')
+        r = self.leer("t", lineas).resumen(saltar=0, saltar_bloques=0)
+        self.assertAlmostEqual(r["cpu_juego"], 97.0)
+        d = rd.diagnostico(r)
+        self.assertIn("el hilo del juego también es un techo", d)
+        self.assertIn("usa el 97 % de un núcleo", d)
+
     def test_sin_ventanas(self):
         a = self.leer("vacio", ["nada"])
         self.assertIn("sin ventanas", rd.diagnostico(a.resumen(3, 2)))
