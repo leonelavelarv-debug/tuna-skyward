@@ -32,7 +32,7 @@ lleva sus símbolos a tu disco europeo.
 | 3.4 | Crypto++ con lista fija de `.cpp` en el `CMakeLists.txt` de la copia: dentro de Docker con emulación ARM el `file(GLOB)` salía vacío (`No SOURCES given to target: mkw_cryptopp`) | 0.7.4: compila |
 | 3.5 | Capturas de depuración de la consola (R3 con `TUNA_DEBUG=1`) en `tunaskyward/Capturas`, no en `/tmp` | 0.7.5 |
 | 9.1 | Fase de optimización: resolución interna fraccional (`TUNA_SS_RES`) y comparador de registros (`tools/rendimiento.py`) para saber si manda la GPU o la CPU | medida: manda el hilo del juego |
-| 9.2 | GX en su propio hilo (`TUNA_SS_GXHILO`), reverberación opcional (`TUNA_SS_REVERB`), `-O3` y PGO del código traducido | lista para medir en la consola |
+| 9.2 | GX en su propio hilo (`TUNA_SS_GXHILO`), freno al renderer (`TUNA_SS_FRENO`), reverberación opcional (`TUNA_SS_REVERB`), `-O3` y PGO del código traducido | medida: 9.7 → 10.4 cuadros/s; usar `GXHILO=1` y `FRENO=1` |
 | 2–8 | runtime, GX nativa, precocinado de modelos, mandos, consola, PortMaster | ver `docs/ARQUITECTURA.md` §7 |
 
 ## Actualizar desde 0.7.5

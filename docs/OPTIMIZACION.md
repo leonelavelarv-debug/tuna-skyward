@@ -212,6 +212,32 @@ Pruebas, con `TUNA_SS_GXHILO=1`, `TUNA_SS_FRENO=1`, `TUNA_PROFILE=1`:
 | `confia1.log` | `TUNA_SS_DLCONFIA=1` |
 | `confia2.log` | `TUNA_SS_DLCONFIA=2` |
 
+### Resultado del paso 3 (21 de diciembre, madrugada)
+
+| Prueba | Cuadros dibujados/s | Render | Nota |
+|---|---|---|---|
+| referencia (`GXHILO=1`, `FRENO=1`) | 10.4 | 91 ms | |
+| `TUNA_SS_GPUTIEMPO=1` | 9.75 | 98 ms | cifras de 400 a 3000 ms: en la Mali las consultas se enciman entre pasadas; no sirve |
+| `TUNA_SS_DLCONFIA=1` / `2` | 10.0 / 10.05 | 94 ms | el hilo GX baja 0 / 2.5 puntos; no cambia el render |
+| `TUNA_SS_RES=75` | 10.7 | 89 ms | solo ~6 % del render depende de los píxeles |
+| `TUNA_SS_REGISTRO=1` | 9.6 | 100 ms | escena con 18 % más lotes; por lote apenas 8 % menos: sin mejora clara |
+
+`[ss-copia]` y `[ss-tramo]` explican dónde está el render: una copia de 32 × 32
+(origen 352,456) se lleva de 8 a 14 ms por cuadro en "estado_ms", al enlazar
+el EFB como textura. El controlador detiene el hilo principal hasta que la GPU
+termina lo anterior. La GPU no está limitada por píxeles: el trabajo está en
+los vértices (~325 000 índices y 4.5 MB de vértices por cuadro, matrices
+leídas de texturas) y en el trabajo por lote y por pasada del controlador.
+
+**Configuración que queda**: `TUNA_SS_GXHILO=1`, `TUNA_SS_FRENO=1`,
+`TUNA_SS_RES=100`, `TUNA_SS_REGISTRO=0`, `TUNA_SS_DLCONFIA=0`, sin
+`TUNA_SS_GPUTIEMPO`. `TUNA_SS_REVERB=0` es opcional (3 % del hilo del juego).
+Resultado de la fase hasta aquí: de 9.7 a 10.4 cuadros dibujados/s y de 10 a
+12.4 cuadros de juego/s.
+
+**Siguiente paso** (cambio grande, por planear): menos pasadas y menos lotes
+por cuadro para la Mali, y menos trabajo de vértices por lote.
+
 ## Hipótesis (descartada por el paso 1)
 
 La Mali-G31 dibuja por bloques. Cada copia del EFB y cada cambio de formato
