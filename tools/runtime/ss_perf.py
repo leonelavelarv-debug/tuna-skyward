@@ -329,3 +329,63 @@ def reverb_runtime(dst_rt):
         return "**no aplicado**: ax_effects.cpp cambió (%s)" % missing
     _wr(path, work)
     return "TUNA_SS_REVERB=0 apaga la reverberación nativa"
+
+
+# ------------------------------------------------------------------ freno --
+# En Mario Kart el freno de Tuna está en VIWaitForRetrace: si el renderer
+# lleva TUNA_SYNC_LAG cuadros sin tomar, el juego espera retraces. Skyward
+# Sword no pasa por ahí (con el hilo GX el juego grababa 12.3 cuadros/s, el
+# render dibujaba 10.2 y "esperas al renderer" seguía en 0): los cuadros que
+# nadie dibuja gastan el hilo GX y la preparación, y le quitan CPU y memoria
+# al render. TUNA_SS_FRENO=n frena en el fin de cuadro (VI_HLE_PresentFrame,
+# después del GXCopyDisp): mientras el renderer tenga n cuadros sin tomar,
+# espera hasta 3 retraces atendiendo alarmas y audio, como el ritmo normal.
+FRENO_OLD = """            PaceToRetraceBoundary(paceDeadline);
+            std::lock_guard<std::mutex> lock(g_viMutex);
+            s_lastPacedRetraceCount = g_vi.retraceCount;
+        }
+    }
+    if (presentedXfb) {
+"""
+FRENO_NEW = """            PaceToRetraceBoundary(paceDeadline);
+            std::lock_guard<std::mutex> lock(g_viMutex);
+            s_lastPacedRetraceCount = g_vi.retraceCount;
+        }
+    }
+    // tuna-skyward: freno del juego al renderer (TUNA_SS_FRENO=n, 0 apagado).
+    if (presentedXfb && paceToRetrace) {
+        static const int freno = [] {
+            const char* e = std::getenv("TUNA_SS_FRENO");
+            const int n = e ? std::atoi(e) : 0;
+            if (n > 0) std::fprintf(stderr, "[ss-freno] el juego espera si el renderer lleva %d cuadro(s) sin tomar\\n", n);
+            return n < 0 ? 0 : n;
+        }();
+        for (int w = 0; freno > 0 && w < 3 && port_tuna_renderer_lag() >= freno; ++w) {
+            if (w == 0) port_tuna_note_wait();
+            Clock::time_point deadline{};
+            {
+                std::lock_guard<std::mutex> lock(g_viMutex);
+                EnsureInitializedLocked();
+                deadline = g_vi.lastRetrace + g_vi.retraceInterval;
+            }
+            PaceToRetraceBoundary(deadline);
+            std::lock_guard<std::mutex> lock(g_viMutex);
+            s_lastPacedRetraceCount = g_vi.retraceCount;
+        }
+    }
+    if (presentedXfb) {
+"""
+
+
+def freno_vi(dst_rt):
+    path = os.path.join(dst_rt, "src", "hle", "vi.cpp")
+    if not os.path.isfile(path):
+        return "sin cambiar (no hay hle/vi.cpp)"
+    code = _rd(path)
+    if "TUNA_SS_FRENO" in code:
+        return "ya estaba"
+    work, missing = apply_edits(code, ((FRENO_OLD, FRENO_NEW),))
+    if missing:
+        return "**no aplicado**: vi.cpp cambió (%s)" % missing
+    _wr(path, "#include <cstdio>\n#include <cstdlib>\n" + work)
+    return "TUNA_SS_FRENO en el fin de cuadro"

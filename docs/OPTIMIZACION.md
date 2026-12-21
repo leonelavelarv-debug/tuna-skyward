@@ -164,6 +164,25 @@ procesaban a la vez que el juego. Ahora el anillo publica cada 16 KiB aunque
 el juego no llame a `GXFlush`, y `[ss-gxhilo]` separa las esperas por token y
 por draw done.
 
+### Paso 2, publicando cada 16 KiB y probando el freno
+
+| | hilo GX (3 esperas con todo) | cada 16 KiB | + `TUNA_SYNC_LAG` 2 / 1 |
+|---|---|---|---|
+| Cuadros del juego/s | 9.9 | 12.3 | 12.8 / 12.4 |
+| Cuadros dibujados/s | 9.9 | 10.2 | 10.1 / 10.0 |
+| Espera al hilo GX | 24 ms/cuadro | 0.8 ms/cuadro | 0.8 ms/cuadro |
+| Render por cuadro | 74 ms | 93 ms | 94 ms |
+| Esperas al renderer | 0 | 0 | 0 |
+
+El hilo GX ya trabaja a la vez que el juego: el juego hace 23 % más cuadros.
+Ahora manda el render (95 % ocupado). Subió de 70 a 93 ms porque los ~2
+cuadros/s que no se dibujan pasan igual por el hilo GX y la preparación y le
+quitan CPU y memoria. `TUNA_SYNC_LAG` no hizo nada: ese freno de Tuna Kart
+está en `VIWaitForRetrace`, que Skyward Sword no usa. `TUNA_SS_FRENO=n` lo
+pone en el fin de cuadro (`VI_HLE_PresentFrame`, después de `GXCopyDisp`):
+si el renderer tiene n cuadros sin tomar, el juego espera hasta 3 retraces
+(con alarmas y audio atendidos). Se mide con "esperas al renderer".
+
 ## Hipótesis (descartada por el paso 1)
 
 La Mali-G31 dibuja por bloques. Cada copia del EFB y cada cambio de formato

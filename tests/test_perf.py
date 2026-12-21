@@ -94,5 +94,21 @@ class Perf(unittest.TestCase):
                 fh.write("nada")
             self.assertIn("no aplicado", ss_perf.reverb_runtime(d))
 
+    def test_freno(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "src", "hle"))
+            f = os.path.join(d, "src", "hle", "vi.cpp")
+            with open(f, "w") as fh:
+                fh.write("// vi\n" + ss_perf.FRENO_OLD + "        g_vi.hasValidXfb = false;\n    }\n")
+            self.assertEqual(ss_perf.freno_vi(d), "TUNA_SS_FRENO en el fin de cuadro")
+            code = open(f).read()
+            self.assertTrue(code.startswith("#include <cstdio>\n#include <cstdlib>\n"))
+            self.assertIn('std::getenv("TUNA_SS_FRENO")', code)
+            self.assertLess(code.index("port_tuna_renderer_lag() >= freno"), code.index("g_vi.hasValidXfb = false;"))
+            self.assertEqual(ss_perf.freno_vi(d), "ya estaba")
+            with open(f, "w") as fh:
+                fh.write("nada")
+            self.assertIn("no aplicado", ss_perf.freno_vi(d))
+
 if __name__ == "__main__":
     unittest.main()

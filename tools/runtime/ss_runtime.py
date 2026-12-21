@@ -2302,8 +2302,9 @@ def main(argv=None):
     gxhilo = ss_perf.gxhilo_runtime(dst_rt)
     traducido = ss_perf.traducido_cmake(dst_rt)
     reverb = ss_perf.reverb_runtime(dst_rt)
+    freno = ss_perf.freno_vi(dst_rt)
     for what, state in (("TUNA_SS_GXHILO", gxhilo), ("opciones del código traducido", traducido),
-                        ("TUNA_SS_REVERB", reverb)):
+                        ("TUNA_SS_REVERB", reverb), ("TUNA_SS_FRENO", freno)):
         if state.startswith(("**no", "sin cambiar")):
             print("AVISO: %s: %s" % (what, state))
     nandpub = patch_nand_publish(dst_rt)
@@ -2360,6 +2361,7 @@ def main(argv=None):
           "| hilo GX (TUNA_SS_GXHILO) en gx_tuna.cpp | %s |" % gxhilo,
           "| opciones del código traducido (O3, PGO) | %s |" % traducido,
           "| reverberación (TUNA_SS_REVERB) en ax_effects.cpp | %s |" % reverb,
+          "| freno al renderer (TUNA_SS_FRENO) en vi.cpp | %s |" % freno,
           "| NAND en exFAT (setting.txt de la consola) | %s |" % nandpub,
           "| Crypto++ en Docker ARM (CMakeLists.txt) | %s |" % cryptopp,
           "| StaticR.rel de MKW | %s |" % staticr,
