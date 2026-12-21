@@ -35,6 +35,7 @@ RENDER = re.compile(r"\[ss-render\] modo=\d+ n=(\d+) ms_cuadro color=" + NUM + r
                     r" xfb=" + NUM + r" formato=" + NUM + r" or=" + NUM + r" resto=" + NUM +
                     r".*? lotes=(\d+)")
 GXHILO = re.compile(r"\[ss-gxhilo\] cuadros=(\d+) paquetes=\d+ espera_juego_ms=" + NUM)
+GXHILO_MOTIVO = re.compile(r"espera_token_ms=" + NUM + r" sync_drawdone=\d+ espera_drawdone_ms=" + NUM)
 PERFIL = re.compile(r'perfil "([^"]+)": \d+ muestras \(' + NUM + r" ms de CPU\)")
 PERFIL_SEG = 20.0   # port_tuna_prof_report(20.0) en host.cpp
 FUNCION = re.compile(r"^\[tuna-gx\]\s+(propio|incl\.)\s+" + NUM + r"%\s+(.+?)\s*$")
@@ -68,6 +69,8 @@ CAMPOS = (
     ("cpu_preparación", "CPU hilo de preparación (%)"),
     ("cpu_gx", "CPU hilo GX (%)"),
     ("gxhilo_espera", "[ss-gxhilo] espera del juego por cuadro (ms)"),
+    ("gxhilo_token", "[ss-gxhilo] espera en token del PE (ms/cuadro)"),
+    ("gxhilo_drawdone", "[ss-gxhilo] espera en draw done (ms/cuadro)"),
     ("presenta_fps", "[ss-presenta] imágenes nuevas/s"),
     ("presenta_p95", "[ss-presenta] p95 intervalo (ms)"),
 )
@@ -137,7 +140,12 @@ class Arranque:
                 continue
             m = GXHILO.search(linea)
             if m:
-                self._anadir("gxhilo_espera", _f(m.group(2)) / max(1, int(m.group(1))))
+                cuadros = max(1, int(m.group(1)))
+                self._anadir("gxhilo_espera", _f(m.group(2)) / cuadros)
+                mm = GXHILO_MOTIVO.search(linea)
+                if mm:
+                    self._anadir("gxhilo_token", _f(mm.group(1)) / cuadros)
+                    self._anadir("gxhilo_drawdone", _f(mm.group(2)) / cuadros)
                 continue
             m = PERFIL.search(linea)
             if m:

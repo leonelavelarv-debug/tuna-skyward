@@ -67,7 +67,7 @@ int main() {
         const unsigned r = rng() % 1000;
         if (r < 40) pipe.publish(gWp, gLimit);
         else if (r < 42) {
-            pipe.sync(gWp, gLimit);
+            pipe.sync(gWp, gLimit, int(r % 3));
             assert(gSeen.size() == id);        // sync: todo procesado
         } else if (r < 45) pipe.frame(gWp, gLimit);
         else if (r == 45) {
@@ -83,6 +83,25 @@ int main() {
     for (size_t i = 0; i < opAt.size(); i++) assert(size_t(gOps[i]) == opAt[i]);
     const auto st = pipe.takeStats();
     assert(st.wraps > 10 && st.carries > 0 && st.syncs > 0 && st.frames > 0);
+    assert(st.syncByReason[0] + st.syncByReason[1] + st.syncByReason[2] + st.syncByReason[3] == st.syncs);
+    // Sin GXFlush, se publica igual cada 16 KiB: un paquete por cada 16 KiB como mínimo.
+    {
+        ss_gxhilo::Pipe p2;
+        gPipe = &p2;
+        gSeen.clear();
+        std::vector<uint8_t> r2(kRing);
+        p2.start(r2.data(), kRing, process, init, gWp, gLimit);
+        for (uint32_t id = 1; id <= 20000; id++) {
+            put(0xA5); put(10);
+            for (int b = 0; b < 4; b++) put(uint8_t(id >> (8 * b)));
+            for (int i = 0; i < 10; i++) put(uint8_t(id));
+        }
+        const auto s2 = p2.takeStats();
+        assert(s2.packets >= 20000 * 16 / ss_gxhilo::Pipe::kStream);
+        p2.sync(gWp, gLimit);
+        assert(gSeen.size() == 20000);
+        p2.stop();
+    }
     std::printf("gxhilo: %u comandos, %llu paquetes, %llu vueltas, %llu a medias, espera %.1f ms\n", kCmds,
                 (unsigned long long)st.packets, (unsigned long long)st.wraps, (unsigned long long)st.carries,
                 st.waitNs / 1e6);

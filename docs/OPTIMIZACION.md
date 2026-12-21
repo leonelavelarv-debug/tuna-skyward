@@ -146,6 +146,24 @@ python3 tools/rendimiento.py logs/base.log logs/gxhilo.log logs/gxhilo_sinreverb
 Si el hilo del juego baja del 99 % y los cuadros suben, el siguiente límite
 vuelve a ser el render (unos 70 ms). Después viene PGO.
 
+### Resultado del paso 2, primera prueba (20 de diciembre, noche)
+
+| | base | hilo GX | hilo GX sin reverberación |
+|---|---|---|---|
+| Cuadros/s | 9.7 | 9.7 | 9.9 |
+| CPU del hilo del juego | 99 % | 74 % | 71 % |
+| CPU del hilo GX | - | 24 % | 24 % |
+| Espera del juego al hilo GX | - | 25 ms/cuadro | 24 ms/cuadro |
+
+El hilo GX sí le quitó al juego sus ~25 ms de GX y la reverberación otros 3 %,
+pero los cuadros no subieron: el juego esperaba al hilo GX lo mismo que
+ahorraba. `[ss-gxhilo]` mostró 3 esperas por cuadro (draw done o token del
+PE) y solo 2 paquetes por cuadro: Skyward Sword casi no llama a `GXFlush`, así
+que los comandos llegaban al hilo GX todos juntos en la espera y nunca se
+procesaban a la vez que el juego. Ahora el anillo publica cada 16 KiB aunque
+el juego no llame a `GXFlush`, y `[ss-gxhilo]` separa las esperas por token y
+por draw done.
+
 ## Hipótesis (descartada por el paso 1)
 
 La Mali-G31 dibuja por bloques. Cada copia del EFB y cada cambio de formato

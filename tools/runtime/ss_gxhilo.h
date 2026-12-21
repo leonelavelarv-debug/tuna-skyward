@@ -48,10 +48,17 @@ public:
 
     static constexpr size_t kSlack = 64;        // lo que una escritura puede pasar del límite
     static constexpr size_t kMinRoom = 1u << 20; // espacio libre mínimo antes de seguir escribiendo
+    // Publicar cada 16 KiB aunque el juego no llame a GXFlush: así el hilo GX
+    // trabaja mientras el juego sigue escribiendo (como la GPU de la Wii, que
+    // lee la FIFO sin esperar). Sin esto, Skyward Sword solo publicaba en sus
+    // 3 esperas por cuadro y el hilo GX nunca corría a la vez que el juego.
+    static constexpr size_t kStream = 16u << 10;
 
     struct Stats {
         uint64_t packets = 0, carries = 0, wraps = 0;
         uint64_t waitNs = 0, syncs = 0, frames = 0;
+        uint64_t syncByReason[4] = {0, 0, 0, 0};    // 0 otro, 1 token del PE, 2 draw done
+        uint64_t syncWaitNs[4] = {0, 0, 0, 0};
     };
 
     // ring: memoria del anillo (size bytes, mayor que 2 * kMinRoom).
@@ -63,7 +70,7 @@ public:
         chunk_ = 0;
         lap_ = 0;
         wp = ring_;
-        limit = ring_ + size_ - kSlack;
+        limit = ring_ + streamLimit(0, size_ - kSlack);
         worker_ = std::thread([this] { run(); });
         running_ = true;
     }
@@ -77,7 +84,7 @@ public:
             push(Packet{Packet::kData, chunk_, w - chunk_, lap_ + w, nullptr});
             chunk_ = w;
         }
-        limit = ring_ + limitFor(w);
+        limit = ring_ + streamLimit(w, limitFor(w));
     }
 
     // Hilo del juego: el puntero llegó al límite. Publica y deja espacio libre
@@ -99,15 +106,19 @@ public:
             // Lo libre por delante acaba en bytes que el hilo GX no ha procesado.
             waitReleased(lap_ + w + kSlack + kMinRoom - size_);
         }
-        limit = ring_ + limitFor(w);
+        limit = ring_ + streamLimit(w, limitFor(w));
     }
 
     // Hilo del juego: espera a que el hilo GX procese todo lo publicado
     // (draw done bloqueante, lectura del token del PE).
-    void sync(uint8_t*& wp, uint8_t*& limit) {
+    void sync(uint8_t*& wp, uint8_t*& limit, int reason = 0) {
         publish(wp, limit);
         stats_.syncs++;
+        reason = reason < 0 || reason > 3 ? 0 : reason;
+        stats_.syncByReason[reason]++;
+        const uint64_t before = stats_.waitNs;
         waitProcessed(published_);
+        stats_.syncWaitNs[reason] += stats_.waitNs - before;
     }
 
     // Hilo del juego, al copiar el cuadro al XFB: como mucho un cuadro de
@@ -156,6 +167,8 @@ private:
         uint64_t releaseTo;  // posición lógica que queda libre al terminarlo (0: no cambia)
         Op fn;
     };
+
+    static size_t streamLimit(size_t w, size_t limit) { return limit < w + kStream ? limit : w + kStream; }
 
     // Límite físico de escritura desde w: hasta el final del anillo o hasta
     // los bytes que el hilo GX todavía no libera, menos el margen.

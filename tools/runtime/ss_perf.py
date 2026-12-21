@@ -130,15 +130,23 @@ extern "C" void tuna_gx_sync(void) {
     if (ss_gxhilo::active()) ss_gxhilo::pipe().sync(__PortGXFifoPtr, __PortGXFifoLimit);
 }
 
+// reason: 1 token del PE, 2 draw done (para el registro).
+extern "C" void tuna_gx_sync_from(int reason) {
+    if (ss_gxhilo::active()) ss_gxhilo::pipe().sync(__PortGXFifoPtr, __PortGXFifoLimit, reason);
+}
+
 extern "C" void tuna_gx_frame_boundary(void) {
     if (!ss_gxhilo::active()) return;
     ss_gxhilo::pipe().frame(__PortGXFifoPtr, __PortGXFifoLimit);
     static unsigned frames = 0;
     if (++frames % 300 == 0) {
         const ss_gxhilo::Pipe::Stats st = ss_gxhilo::pipe().takeStats();
-        port_log("[ss-gxhilo] cuadros=300 paquetes=%llu espera_juego_ms=%.1f sync=%llu vueltas=%llu a_medias=%llu",
+        port_log("[ss-gxhilo] cuadros=300 paquetes=%llu espera_juego_ms=%.1f sync=%llu vueltas=%llu a_medias=%llu "
+                 "sync_token=%llu espera_token_ms=%.1f sync_drawdone=%llu espera_drawdone_ms=%.1f",
                  (unsigned long long)st.packets, st.waitNs / 1e6, (unsigned long long)st.syncs,
-                 (unsigned long long)st.wraps, (unsigned long long)st.carries);
+                 (unsigned long long)st.wraps, (unsigned long long)st.carries,
+                 (unsigned long long)st.syncByReason[1], st.syncWaitNs[1] / 1e6,
+                 (unsigned long long)st.syncByReason[2], st.syncWaitNs[2] / 1e6);
     }
 }
 """),
@@ -152,6 +160,7 @@ GXHILO_HEADER_EDITS = (
 // que procese todo lo mandado; límite de un cuadro de adelanto (GXCopyDisp).
 int tuna_gx_async(void);
 void tuna_gx_sync(void);
+void tuna_gx_sync_from(int reason);  // 1 token del PE, 2 draw done
 void tuna_gx_frame_boundary(void);
 """),
 )
@@ -187,13 +196,13 @@ GXHILO_RUNTIME_EDITS = (
     ('    if (!isGxReg(addr)) return false;\n    refreshGxRegs();\n    const uint32_t off = addr - kGxRegBase;\n',
      """    if (!isGxReg(addr)) return false;
     // tuna-skyward: el token del PE es del hilo GX: esperar a que termine.
-    if (((addr - kGxRegBase) & ~3u) == 0x100Cu) tuna_gx_sync();
+    if (((addr - kGxRegBase) & ~3u) == 0x100Cu) tuna_gx_sync_from(1);
     refreshGxRegs();
     const uint32_t off = addr - kGxRegBase;
 """),
     ('    tuna_gx_flush();\n    TunaGx_AfterFlush();\n    GX__FinishInterruptHandler_8016ed94();\n}\n',
      """    tuna_gx_flush();
-    tuna_gx_sync();  // tuna-skyward: con el hilo GX, esperar a que termine
+    tuna_gx_sync_from(2);  // tuna-skyward: con el hilo GX, esperar a que termine
     TunaGx_AfterFlush();
     GX__FinishInterruptHandler_8016ed94();
 }
