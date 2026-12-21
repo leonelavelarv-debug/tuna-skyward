@@ -300,6 +300,15 @@ Verifica `[ss-pack24-inicio] modo=2` y `prueba=1`. Cada línea `[ss-pack24]` cue
 
 En el banco de pruebas de Mesa con FETCH disponible, `SS_ALL_COLORS=1 SS_REQUIRE_FETCH=1 bash scripts/test_gles.sh` comprueba los 16 777 216 valores RGB en ambas direcciones. Esta prueba exhaustiva solo se ejecuta en el banco de pruebas.
 
+### Agrupar destinos de 32 × 32 en la Mali-G31
+
+La [prueba MRT para H700](docs/MRT_H700.md) agrupa hasta cuatro destinos por
+dibujo en filas independientes. Queda apagada por defecto. En una instalación
+SOUP01 con XFB, desde WSL usa `bash scripts/mrt_h700.sh iniciar` para actualizar
+la copia privada, compilar e instalar la prueba. Después de salir desde Ports,
+`bash scripts/mrt_h700.sh medir` compara imágenes nuevas y tiempos de cuadro.
+La guía explica cómo volver al respaldo y medir Z2 por separado.
+
 ### Presentar directamente desde el EFB
 
 En la prueba del 17 de diciembre a las 22:58, PACK24 se activó en 8,416 de 16,391 conversiones. En ocho pares adyacentes con cuatro conversiones por cuadro y hasta 5 % de diferencia en lotes e índices se midieron 8.76 FPS con la ruta habitual y 8.65 con PACK24. Para aislar la siguiente prueba, deja PACK24 y REGION en 0.

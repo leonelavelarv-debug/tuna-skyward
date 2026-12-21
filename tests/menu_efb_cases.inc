@@ -468,6 +468,7 @@ void main(){c=vec4(floor(gl_FragCoord.x/32.0)*17.0,mod(floor(gl_FragCoord.x),32.
             }
             assert(!t.step);
             t.start("1");
+            #include "mrt_cases.inc"
             upload(91);
             run(0,91);
             assert(!t.counts.hits);

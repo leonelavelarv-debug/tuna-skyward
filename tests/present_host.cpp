@@ -7,6 +7,22 @@ using namespace ss_present;
 int main() {
     assert(!mode(nullptr) && !mode("1x") && !mode("3"));
     Policy off(nullptr), on("1"), test("2");
+    DrawState drawn;
+    assert(!drawn.take(false,false,false,false));
+    assert(drawn.take(false,false,true,false));
+    for (int i=0;i<5;++i) {
+        on.next();
+        assert(!drawn.take(false,false,true,false));
+    }
+    assert(drawn.take(false,true,true,false));
+    assert(!drawn.take(true,false,true,false));
+    assert(!drawn.take(false,false,true,false));
+    assert(!drawn.take(true,true,true,false));
+    assert(drawn.take(false,false,true,false));
+    assert(drawn.take(true,true,true,true));
+    assert(!drawn.take(false,false,true,false));
+    assert(!drawn.take(false,false,false,false));
+    assert(drawn.take(false,false,true,false));
     auto allowed = [](const Policy& p, double t) {
         return p.canWait(t, true, false, false, true, false, false, false);
     };

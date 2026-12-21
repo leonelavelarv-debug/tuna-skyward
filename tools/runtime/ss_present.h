@@ -9,6 +9,22 @@ void ssWaitPrepared();
 }
 
 namespace ss_present {
+// El contador de ejecuciones se reinicia cada diez segundos. El contenido
+// dibujado solo cambia al recibir otro cuadro o perder el cuadro actual.
+struct DrawState {
+    bool valid=false;
+    bool take(bool black, bool fresh, bool hasFrame, bool makesCopies) {
+        if (!hasFrame) valid=false;
+        if (black) {
+            if (fresh) valid=makesCopies;
+            return fresh && makesCopies;
+        }
+        if (!fresh && (valid || !hasFrame)) return false;
+        valid=true;
+        return true;
+    }
+};
+
 inline unsigned mode(const char* value) {
     if (value && !std::strcmp(value, "1")) return 1;
     if (value && !std::strcmp(value, "2")) return 2;

@@ -365,6 +365,14 @@ GX_ALPHA_EDITS = (
             stats.draws+=ss_render::profile.draws-ssFirstDraw;
         }
     }
+    if (ss_mrt::trial.mode) {
+        auto& m=ss_mrt::trial.counts;
+        ++m.frames;
+        m.eligible+=unsigned(ssTiles.eligible);
+        m.ns+=ssElapsed;
+        m.batches+=ss_render::profile.draws-ssFirstDraw;
+        m.indices+=this->cur->indices.size();
+    }
     ssMenu.finish();
     ss_menu::rowStats.finish();
     ss_copies::stats.finish();
@@ -526,7 +534,13 @@ void main() {
      """    glGenVertexArrays(1, &copyVao);
     if (sTunaSSReinterpretProg)
         ss_efb::fetch.init(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);
-    ss_efb::initPack(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);""",
+    ss_efb::initPack(copyVao,kCopyVs,kTunaSSReinterpretFs,compileShader,linkProgram);
+    ss_mrt::trial={};
+    if (const unsigned mode=ss_mrt::requested()) {
+        if (ssMrt.init(copyVao,kCopyVs,compileShader,linkProgram)) ss_mrt::trial.mode=mode;
+    }
+    if (getenv("TUNA_SS_MRT"))
+        port_log("[ss-mrt-inicio] modo=%u prueba=%u",ss_mrt::trial.mode,unsigned(ssMrt.program!=0));""",
      "comprobar lectura del framebuffer al arrancar"),
     ("void Renderer::Impl::dumpTarget(GLuint fbo, int w, int h, const char* name, bool flip) {\n",
      "// tuna-skyward: el EFB cambia de RGB8_Z24 a RGBA6_Z24 (o al revés): los mismos 24 bits\n"
@@ -942,7 +956,7 @@ GX_TEX_EDITS = {
                     it.texMode0[t]&=0xffu;
                     it.texMode1[t]&=0xffffu;
                 }""", "comparar únicamente los bits del sampler GLES"),
-        ("struct Renderer::Impl {", '#include "ss_menu.h"\nstruct Renderer::Impl {\n    ss_menu::Cache ssMenu;', "superficies del menú"),
+        ("struct Renderer::Impl {", '#include "ss_menu.h"\nstruct Renderer::Impl {\n    ss_menu::Cache ssMenu;\n    ss_mrt::Pipeline ssMrt;', "superficies del menú"),
         ("""    } else {
         bool half = (ctrl >> 9) & 1;""",
          """    } else if (!ssCached) {
@@ -1039,6 +1053,9 @@ GX_TEX_EDITS = {
                          efb.width==640 && efb.height==528 && ss_efb::fetch.enabled() &&
                          (ss_efb::mode()&1) && sTunaSSReinterpretProg;
     ss_menu::Row ssRow;
+    ss_mrt::Batch<Item> ssTiles;
+    const bool ssMeasureTiles=ss_mrt::trial.mode && !(ssBatches&4);
+    const bool ssUseMrt=ssMeasureTiles && ss_mrt::trial.active();
     if (ssMenu.wide) ++ss_menu::rowStats.eligible;
     const bool ssRows=ssMenu.wide && ss_menu::rowStats.active();
     for (size_t ssIndex=0;ssIndex<items.size();++ssIndex) {
@@ -1102,6 +1119,12 @@ GX_TEX_EDITS = {
             }
             const auto ssCopyStart=port_host_time_ns();
             const bool rowEnd=ssInRow && ssIndex+1==ssRow.end;
+            // Row::plan ya excluyó lecturas, solapamientos, duplicados,
+            // operaciones Z y destinos conservados. Las copias cierran
+            // la fila y siguen sin intercalarse con ningún dibujo.
+            const bool ssStaged=ssInRow && ssUseMrt;
+            if (ssInRow && ssMeasureTiles && !cached)
+                ssTiles.items[ssTiles.size++]=&it;
             const Item* next=ssInRow && !rowEnd ? ssRow.order[ssIndex+1-ssRow.begin] : &it+1;
             const bool adjacent=!rowEnd && next!=items.data()+items.size() && next->type==IT_COPY &&
                                 (ssInRow || next->copyPixFmt==it.copyPixFmt);
@@ -1115,6 +1138,9 @@ GX_TEX_EDITS = {
                 // El color ya está en su destino. Dentro de una fila se
                 // conserva el borrado de color/Z para el final del grupo.
                 if (!ssInRow && (it.copy[9]&ss_copies::clear)) doCopy(it,*cur,r,false,false,false,nullptr,true);
+            } else if (ssStaged) {
+                // La última posición puede ser un acierto de caché.
+                ++ss_menu::rowStats.issued;
             } else if (action==ss_copies::Write) {
                 if (ss_postfx::test.mode && ssFlat && !gTunaDebugView && !direct &&
                     !noInvalidate && phase==ss_render::Color &&
@@ -1131,6 +1157,28 @@ GX_TEX_EDITS = {
             else ++ss_copies::stats.reused;
             // Incluso al omitir la última copia del grupo se debe restaurar el EFB.
             if (rowEnd) {
+                if (ssMeasureTiles) {
+                    const unsigned issued=ssTiles.size;
+                    ssTiles.finish(ssUseMrt,[&](const Item* const* parts,unsigned n) {
+                        GLuint targets[4]{};
+                        GLint x[4]{};
+                        for (unsigned j=0;j<n;++j) {
+                            const auto* cp=parts[j]->copy;
+                            const u32 addr=(cp[3]&ss_copies::mask)<<5;
+                            targets[j]=copyTex(copyKey(copySlot,addr),32,32,GL_RGBA8).tex;
+                            x[j]=GLint(cp[1]&1023);
+                        }
+                        return ssMrt.draw(copyVao,cur->color,cur->height-456-1,targets,x,n);
+                    },[&](const Item& tile) {
+                        doCopy(tile,*cur,r,false,false,false,nullptr,false,false,true);
+                    });
+                    if (ssUseMrt && issued) {
+                        // Costo conjunto. No atribuir una pasada a un solo destino.
+                        ss_copies::stats.issued+=issued;
+                        ss_render::profile.calls[ss_render::Color]+=issued;
+                        ss_render::profile.ns[ss_render::Color]+=port_host_time_ns()-ssCopyStart;
+                    }
+                }
                 glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
                 for (unsigned j=0;j<ssRow.count;++j) {
                     const Item& pending=*ssRow.pending[j];
@@ -1143,7 +1191,7 @@ GX_TEX_EDITS = {
             else if ((ssMode&4) && (it.copy[9]&ss_copies::clear))
                 ++ss_render::profile.joins; // doCopy ya restauró el EFB para el borrado
             else glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
-            if (!cached && action==ss_copies::Write) {
+            if (!ssStaged && !cached && action==ss_copies::Write) {
                 const auto ns=port_host_time_ns()-ssCopyStart;
                 if (trace.postFx) {
                     auto& totals=ss_postfx::test.counts;
@@ -1214,7 +1262,7 @@ GX_TEX_EDITS = {
             if (b->ssRecord!=rec) b->ssRecord=ss_record::mixed;
             if (ssIdx) ss_mesh::append(indices, firstOrdinal - b->firstOrdinal, *ssIdx);
             else appendIndices(kind, firstOrdinal - b->firstOrdinal, count);""", "malla de un nuevo estado"),
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo_gles.h"\n#include "ss_region.h"', "subida de texturas"),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_upload.h"\n#include "ss_stream.h"\n#include "ss_efb.h"\n#include "ss_mesh.h"\n#include "ss_copies.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_mrt.h"\n#include "ss_vbo_gles.h"\n#include "ss_region.h"', "subida de texturas"),
         ("void Renderer::Impl::init() {", "void Renderer::Impl::init() {\n    ss_tex::probe();", "detección ASTC"),
         ("""        const u32* px = img->rgba.data();
         u32 w = img->width, h = img->height;
@@ -1309,7 +1357,7 @@ void ssWaitPrepared() {
 }'''),
     ),
     "host.cpp": (
-        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_xfb.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_vbo.h"\n#include "ss_region.h"\n#include "ss_pack24.h"'),
+        ('#include "gl_renderer.h"', '#include "gl_renderer.h"\n#include "ss_present.h"\n#include "ss_xfb.h"\n#include "ss_postfx.h"\n#include "ss_record.h"\n#include "ss_z2.h"\n#include "ss_mrt.h"\n#include "ss_vbo.h"\n#include "ss_region.h"\n#include "ss_pack24.h"'),
         ('    glLinkProgram(sBlitProg);', '''    glLinkProgram(sBlitProg);
     const unsigned ssMode=ss_xfb::requested();
     ss_xfb::trial={};
@@ -1331,6 +1379,8 @@ void ssWaitPrepared() {
     gpu::setShaderCachePath(sShaderCache.c_str());'''),
         ('    bool wasBlack = false;', '''    bool wasBlack = false;
     ss_present::Policy ssPolicy(getenv("TUNA_SS_PRESENTA"));
+    ss_present::DrawState ssDraw;
+    auto& ssMrt=ss_mrt::trial;
     const unsigned ssRegMode=gpu::gVsDataTextures ? ss_record::mode() : 0;
     if (getenv("TUNA_SS_REGISTRO"))
         port_log("[ss-registro-inicio] modo=%u vstex=%u",ssRegMode,unsigned(gpu::gVsDataTextures));
@@ -1351,6 +1401,8 @@ void ssWaitPrepared() {
         port_log("[ss-postfx] prueba desactivada por PRESENTA=2");
         ssFx.start(nullptr);
     }'''),
+        ('        const bool draw = (!black && (fresh || (!rendered && r.hasFrame()))) || (black && fresh && r.frameMakesTexCopies());',
+         '        const bool draw = ssDraw.take(black,fresh,r.hasFrame(),black && fresh && r.frameMakesTexCopies());'),
         ('        SDL_Event ev;\n        while (SDL_PollEvent(&ev)) {', '''        SDL_Event ev;
         bool ssWindowEvent = false;
         while (SDL_PollEvent(&ev)) {
@@ -1368,8 +1420,8 @@ void ssWaitPrepared() {
         }
         if (!draw && !sVsync && black == wasBlack) {'''),
         ('        wasBlack = black;', '''        wasBlack = black;
-        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
-        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode) {
+        if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode || ssMrt.mode) ssPolicy.swap(a4, black, fresh && draw);'''),
+        ('            statWaits = wt;', '''            if (ssPolicy.setting || ssFx.mode || ssRegMode || ssZ2.mode || ssVbo.mode || ssRegion.mode || ssPack.mode || ssXfb.mode || ssMrt.mode) {
                 const auto& w = ssPolicy.window;
                 port_log("[ss-presenta] modo=%u ruta=%u vsync=%u segundos=%.3f nuevas=%u fps=%.2f repetidas=%u negras=%u esperas=%u espera_ms=%.1f intervalos=%u p95_ms=%u",
                          ssPolicy.setting, unsigned(ssPolicy.active), unsigned(sVsync), dt,
@@ -1392,6 +1444,14 @@ void ssWaitPrepared() {
                          ssRegMode,unsigned(w.active()),w.step,w.frames,w.draws,w.eligible,w.sent,
                          (unsigned long long)w.indices,(unsigned long long)w.eligibleIndices,w.renderNs/1e6/frames);
                 w.next();
+            }
+            if (ssMrt.mode) {
+                const auto& m=ssMrt.counts;
+                const double n=m.frames ? m.frames : 1;
+                port_log("[ss-mrt] modo=%u ruta=%u paso=%u cuadros=%u aptos=%u filas=%u candidatas=%u salidas=%u pasadas=%u respaldo=%u render_ms=%.3f lotes=%.1f indices=%.1f",
+                         ssMrt.mode,unsigned(ssMrt.active()),ssMrt.step,m.frames,m.eligible,
+                         m.rows,m.tiles,m.outputs,m.draws,m.failed,m.ns/(1e6*n),m.batches/n,m.indices/n);
+                ssMrt.next();
             }
             if (ssZ2.mode) {
                 const auto& c=ssZ2.counts;
@@ -1491,7 +1551,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)
