@@ -11,7 +11,8 @@ opcional: si una ancla no aparece, se avisa y la copia queda como antes.
   PublicProducts.cmake), para O3 y PGO desde compilar_aarch64.sh.
 * Perfil PGO: host.cpp lo guarda cada 2 minutos si el binario está
   instrumentado (ss_pgo.h).
-* Reverberación (TUNA_SS_REVERB=0): AXFXReverbStdExpCallback devuelve silencio.
+* Reverberación (TUNA_SS_REVERB=0): la reverberación nativa del runtime
+  (hle/audio/ax_effects.cpp) devuelve silencio.
 """
 import os
 import re
@@ -267,52 +268,55 @@ def pgo_host(host_text):
 
 
 # ---------------------------------------------------------- reverberación --
-REVERB_NAMES = ("AXFXReverbStdExpCallback",)
-REVERB_CPP = r"""
-#include "guest_function_imports.h"
-#include <cstring>
-// tuna-skyward: TUNA_SS_REVERB=0 quita la reverberación estándar del AX
-// (~4 ms por cuadro en el hilo del juego). El callback recibe
-// AXFX_BUFFERUPDATE: tres punteros (izquierda, derecha, surround) a 96
-// muestras int32 del bus auxiliar; en silencio no hay señal con efecto.
+# El runtime ya hace la reverberación estándar en nativo
+# (hle/audio/ax_effects.cpp, AXFXReverbStdExpCallback_8012b830: dirección de
+# MKW, movida a la de Skyward Sword). Es el ~3.6 % del hilo del juego del
+# perfil. Con TUNA_SS_REVERB=0 devuelve silencio en las tres salidas
+# (izquierda, derecha, surround: 96 muestras int32) y no renderiza el eco.
+REVERB_OLD = ('extern "C" void AXFXReverbStdExpCallback_8012b830(CpuContext* ctx) {\n'
+              '    if (!ctx) {\n'
+              '        return;\n'
+              '    }\n')
+REVERB_NEW = """#include <cstdio>
+
 namespace {
-[[maybe_unused]] bool TunaSSReverbOn() {
+bool TunaSSReverbOn() {
     static const bool on = [] {
         const char* v = std::getenv("TUNA_SS_REVERB");
         const bool r = !(v && !std::strcmp(v, "0"));
-        std::fprintf(stderr, "[ss-reverb] reverberacion=%s\n", r ? "si" : "no");
+        std::fprintf(stderr, "[ss-reverb] reverberacion=%s\\n", r ? "si" : "no");
         return r;
     }();
     return on;
 }
-}
-"""
-REVERB_FUNC = """extern "C" void TunaSS_Reverb_%(a)08x(CpuContext* ctx) {
-    if (TunaSSReverbOn()) {
-        static const ::GuestFunctions::Entry next = ::GuestFunctions::NextTranslation(0x%(a)08Xu);
-        next(ctx);
+} // namespace
+
+extern "C" void AXFXReverbStdExpCallback_8012b830(CpuContext* ctx) {
+    if (!ctx) {
         return;
     }
-    const uint32_t update = static_cast<uint32_t>(ctx->gpr[3]);
-    for (uint32_t i = 0; i < 3; i++) {
-        const uint32_t buffer = Memory::Read32(update + 4 * i);
-        if (uint8_t* p = buffer ? static_cast<uint8_t*>(Memory::GetPointer(buffer, 96 * 4)) : nullptr)
-            std::memset(p, 0, 96 * 4);
+    if (!TunaSSReverbOn()) {  // tuna-skyward: TUNA_SS_REVERB=0, sin eco
+        for (uint32_t channel = 0; channel < 3; ++channel) {
+            try {
+                if (uint8_t* p = ResolveGuestThreadRange(Memory::Read32(ctx->gpr[3] + channel * 4), 96 * 4))
+                    std::memset(p, 0, 96 * 4);
+            } catch (const Memory::AccessViolation&) {
+            }
+        }
+        return;
     }
-}"""
-REVERB_REG = 'REGISTER_NATIVE_WRAPPER_AS(0x%(a)08X, TunaSS_Reverb_%(a)08x, "TunaSS_Reverb_%(a)08x");'
+"""
 
 
-def reverb_parts(found, taken):
-    """(código, registro, informe) para la envoltura de la reverberación.
-
-    found: {nombre: [direcciones]} de symbols.txt; taken: direcciones ya sustituidas."""
-    for name in REVERB_NAMES:
-        addrs = found.get(name, [])
-        if len(addrs) != 1:
-            continue
-        a = addrs[0]
-        if a in taken:
-            return "", "", (name, "ya la sustituye %s" % ", ".join(taken[a]))
-        return REVERB_FUNC % {"a": a}, REVERB_REG % {"a": a}, (name, "%08X (TUNA_SS_REVERB)" % a)
-    return "", "", (REVERB_NAMES[0], "sin dirección confirmada: TUNA_SS_REVERB no hace nada")
+def reverb_runtime(dst_rt):
+    path = os.path.join(dst_rt, "src", "hle", "audio", "ax_effects.cpp")
+    if not os.path.isfile(path):
+        return "sin cambiar (no hay hle/audio/ax_effects.cpp)"
+    code = _rd(path)
+    if "TunaSSReverbOn" in code:
+        return "ya estaba"
+    work, missing = apply_edits(code, ((REVERB_OLD, REVERB_NEW),))
+    if missing:
+        return "**no aplicado**: ax_effects.cpp cambió (%s)" % missing
+    _wr(path, work)
+    return "TUNA_SS_REVERB=0 apaga la reverberación nativa"

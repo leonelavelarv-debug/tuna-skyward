@@ -79,15 +79,20 @@ class Perf(unittest.TestCase):
         self.assertEqual(ss_perf.pgo_host("nada")[1], '#include "gl_shadergen.h"')
 
     def test_reverberacion(self):
-        f, r, rep = ss_perf.reverb_parts({"AXFXReverbStdExpCallback": [0x8012B830]}, {})
-        self.assertIn("NextTranslation(0x8012B830u)", f)
-        self.assertIn("std::memset(p, 0, 96 * 4);", f)
-        self.assertEqual(r, 'REGISTER_NATIVE_WRAPPER_AS(0x8012B830, TunaSS_Reverb_8012b830, "TunaSS_Reverb_8012b830");')
-        self.assertEqual(rep, ("AXFXReverbStdExpCallback", "8012B830 (TUNA_SS_REVERB)"))
-        self.assertEqual(ss_perf.reverb_parts({}, {})[:2], ("", ""))
-        self.assertIn("ya la sustituye", ss_perf.reverb_parts({"AXFXReverbStdExpCallback": [1]}, {1: ["a.cpp"]})[2][1])
-        self.assertIn('getenv("TUNA_SS_REVERB")', ss_perf.REVERB_CPP)
-
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "src", "hle", "audio"))
+            f = os.path.join(d, "src", "hle", "audio", "ax_effects.cpp")
+            with open(f, "w") as fh:
+                fh.write("// antes\n" + ss_perf.REVERB_OLD + "    otro();\n}\n")
+            self.assertTrue(ss_perf.reverb_runtime(d).startswith("TUNA_SS_REVERB=0"))
+            code = open(f).read()
+            self.assertIn('getenv("TUNA_SS_REVERB")', code)
+            self.assertLess(code.index("if (!TunaSSReverbOn())"), code.index("otro();"))
+            self.assertIn("std::memset(p, 0, 96 * 4);", code)
+            self.assertEqual(ss_perf.reverb_runtime(d), "ya estaba")
+            with open(f, "w") as fh:
+                fh.write("nada")
+            self.assertIn("no aplicado", ss_perf.reverb_runtime(d))
 
 if __name__ == "__main__":
     unittest.main()

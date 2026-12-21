@@ -2203,18 +2203,9 @@ def write_ss_hle(dst_rt, symbols, juego, pid, taken):
         funcs.append('extern "C" void %s_%08x(CpuContext* ctx) {\n    %s\n}' % (native, addrs[0], body))
         regs.append("PPC_NATIVE_OVERRIDE_VOID(%08X, %s_%08x, (CpuContext* ctx), (ctx));" % (addrs[0], native, addrs[0]))
         rep.append((name, "%08X" % addrs[0]))
-    reverb_found = {}
-    for addr, name, _size, typ in hle_remap.read_symbols(symbols):
-        if typ == "function" and name in ss_perf.REVERB_NAMES:
-            reverb_found.setdefault(name, []).append(addr)
-    rfunc, rreg, rrep = ss_perf.reverb_parts(reverb_found, taken)
-    rep.append(rrep)
-    if rfunc:
-        funcs.append(rfunc)
-        regs.append(rreg)
     with open(os.path.join(dst_rt, "src", "hle", "os", "tuna_ss_%s.cpp" % pid), "w", encoding="utf-8") as fh:
         head = SS_CPP.split("{funcs}")[0].replace("{{", "{").replace("}}", "}").replace("{juego}", juego)
-        fh.write(head + LANG_CPP + (ss_perf.REVERB_CPP if rfunc else "") + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
+        fh.write(head + LANG_CPP + ss_input.CPP + RELS_CPP + "\n" + "\n\n".join(funcs) + "\n\n" + "\n".join(regs) + "\n")
     return rep
 
 
@@ -2310,7 +2301,9 @@ def main(argv=None):
     gxalpha = patch_tuna_gx_alpha(dst_rt, a.workspace)
     gxhilo = ss_perf.gxhilo_runtime(dst_rt)
     traducido = ss_perf.traducido_cmake(dst_rt)
-    for what, state in (("TUNA_SS_GXHILO", gxhilo), ("opciones del código traducido", traducido)):
+    reverb = ss_perf.reverb_runtime(dst_rt)
+    for what, state in (("TUNA_SS_GXHILO", gxhilo), ("opciones del código traducido", traducido),
+                        ("TUNA_SS_REVERB", reverb)):
         if state.startswith(("**no", "sin cambiar")):
             print("AVISO: %s: %s" % (what, state))
     nandpub = patch_nand_publish(dst_rt)
@@ -2366,6 +2359,7 @@ def main(argv=None):
           "| alfa del EFB en RGB8_Z24 (Tuna GX) | %s |" % gxalpha,
           "| hilo GX (TUNA_SS_GXHILO) en gx_tuna.cpp | %s |" % gxhilo,
           "| opciones del código traducido (O3, PGO) | %s |" % traducido,
+          "| reverberación (TUNA_SS_REVERB) en ax_effects.cpp | %s |" % reverb,
           "| NAND en exFAT (setting.txt de la consola) | %s |" % nandpub,
           "| Crypto++ en Docker ARM (CMakeLists.txt) | %s |" % cryptopp,
           "| StaticR.rel de MKW | %s |" % staticr,

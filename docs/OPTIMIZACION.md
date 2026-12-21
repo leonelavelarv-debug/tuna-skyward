@@ -106,11 +106,11 @@ lugar. El registro muestra `[ss-gxhilo-inicio]` y cada 300 cuadros
 `[ss-gxhilo]` con lo que esperó el juego. Con `TUNA_PROFILE=1` aparece el hilo
 "gx" en el perfil. La línea "juego por cuadro: GX" pasa a medir el hilo GX.
 
-**Reverberación**. `AXFXReverbStdExpCallback` (el efecto estándar del AX)
-devuelve silencio con `TUNA_SS_REVERB=0`; el sonido directo no cambia.
-`[ss-reverb]` en el registro dice si está activa. Necesita la dirección de
-la función en `config/SOUP01/symbols.txt`; el informe de
-`preparar_runtime.sh` dice si la encontró.
+**Reverberación**. El runtime ya hace en nativo la reverberación estándar del
+AX (`hle/audio/ax_effects.cpp`; en el perfil sale con el nombre y la dirección
+de Mario Kart, `AXFXReverbStdExpCallback_8012b830`). Con `TUNA_SS_REVERB=0`
+devuelve silencio en su salida; el sonido directo no cambia. `[ss-reverb]` en
+el registro dice si está activa.
 
 **Opciones del código traducido** (`scripts/compilar_aarch64.sh`). Cada
 combinación usa su propio volumen de Docker, así que la primera vez recompila
