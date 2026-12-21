@@ -183,6 +183,35 @@ pone en el fin de cuadro (`VI_HLE_PresentFrame`, después de `GXCopyDisp`):
 si el renderer tiene n cuadros sin tomar, el juego espera hasta 3 retraces
 (con alarmas y audio atendidos). Se mide con "esperas al renderer".
 
+### Freno y paso 3 (21 de diciembre)
+
+`TUNA_SS_FRENO=1` frena (5.3 esperas/s) y deja 10.4 cuadros dibujados/s y
+12.4 del juego; `TUNA_SS_FRENO=2` casi no frena. Sin parpadeos con el hilo GX.
+Configuración recomendada: `TUNA_SS_GXHILO=1`, `TUNA_SS_FRENO=1`.
+
+El límite es el render: ~90 ms por cuadro con el hilo principal ocupado solo
+el 45 % (74 % de eso dentro de `libmali`). Paso 3:
+
+1. `TUNA_SS_GPUTIEMPO=1` (`ss_gputiempo.h`): consultas `GL_TIME_ELAPSED_EXT`
+   por etapa (dibujos, copias de color, Z, XFB, cambios de formato), leídas sin
+   bloquear. `[ss-gputiempo]` da el tiempo de GPU por cuadro. Si suma cerca de
+   90 ms, manda la GPU; si suma mucho menos, el controlador o la espera.
+   En la Mali los fragmentos de una pasada se pagan al cerrarla: "color"
+   incluye el sombreado de los dibujos anteriores a cada copia.
+2. `TUNA_SS_DLCONFIA=k`: el hilo GX gasta ~30 % en comparar listas de display
+   (`__memcmpeq`) y en el hash de sus arreglos (`hashRange`, unas 6 veces por
+   cuadro, una por época de sincronía). Con k, una lista comparada hace menos de
+   k cuadros no se compara otra vez y los arreglos se rehacen una vez cada k
+   cuadros. Menos trabajo y menos memoria compartida con el render.
+
+Pruebas, con `TUNA_SS_GXHILO=1`, `TUNA_SS_FRENO=1`, `TUNA_PROFILE=1`:
+
+| Arranque | Cambios |
+|---|---|
+| `gpu.log` | `TUNA_SS_GPUTIEMPO=1` |
+| `confia1.log` | `TUNA_SS_DLCONFIA=1` |
+| `confia2.log` | `TUNA_SS_DLCONFIA=2` |
+
 ## Hipótesis (descartada por el paso 1)
 
 La Mali-G31 dibuja por bloques. Cada copia del EFB y cada cambio de formato

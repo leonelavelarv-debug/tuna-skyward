@@ -1542,8 +1542,19 @@ def patch_tuna_gx_alpha(dst_rt, ws):
             print("AVISO: sin volcado del perfil PGO (host.cpp cambió):", motivo)
         else:
             patched["host.cpp"] = text
+    text, motivo = ss_perf.gputiempo(work)
+    if motivo:
+        print("AVISO: TUNA_SS_GPUTIEMPO desactivado (gl_renderer.cpp cambió):", motivo)
+    else:
+        work = text
+    recorder = patched.get("gx_recorder.cpp") or _rd(os.path.join(src, "src", "gx_recorder.cpp"))
+    text, motivo = ss_perf.dlconfia(recorder)
+    if motivo:
+        print("AVISO: TUNA_SS_DLCONFIA desactivado (gx_recorder.cpp cambió):", motivo)
+    else:
+        patched["gx_recorder.cpp"] = text
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h", "ss_res.h", "ss_gxhilo.h", "ss_pgo.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h", "ss_res.h", "ss_gxhilo.h", "ss_pgo.h", "ss_gputiempo.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

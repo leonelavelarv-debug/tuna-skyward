@@ -389,3 +389,90 @@ def freno_vi(dst_rt):
         return "**no aplicado**: vi.cpp cambió (%s)" % missing
     _wr(path, "#include <cstdio>\n#include <cstdlib>\n" + work)
     return "TUNA_SS_FRENO en el fin de cuadro"
+
+
+# ------------------------------------------------------- tiempo de GPU ----
+# TUNA_SS_GPUTIEMPO=1 (ver ss_gputiempo.h): consultas de tiempo de GPU por
+# etapa en Renderer::Impl::execute. Anclas sobre gl_renderer.cpp ya cambiado.
+GPUTIEMPO_EDITS = (
+    ('#include "ss_region.h"\n', '#include "ss_region.h"\n#include "ss_gputiempo.h"\n'),
+    ('    const auto ssStart = port_host_time_ns();\n    const std::vector<Item>& items = cur->items;\n',
+     '    const auto ssStart = port_host_time_ns();\n    ss_gputiempo::beginFrame();\n'
+     '    const std::vector<Item>& items = cur->items;\n'),
+    ('        const Item& it=ssInRow ? *ssRow.order[ssIndex-ssRow.begin] : items[ssIndex];\n',
+     '        const Item& it=ssInRow ? *ssRow.order[ssIndex-ssRow.begin] : items[ssIndex];\n'
+     '        if (it.type != IT_COPY) ss_gputiempo::phase(ss_gputiempo::Dibujos);\n'),
+    ('                    const auto ssFmtStart = port_host_time_ns();\n',
+     '                    const auto ssFmtStart = port_host_time_ns();\n'
+     '                    ss_gputiempo::phase(ss_gputiempo::Formato);\n'),
+    ('                    ss_render::profile.add(ss_render::Repack,ssFmtStart);\n',
+     '                    ss_render::profile.add(ss_render::Repack,ssFmtStart);\n'
+     '                    ss_gputiempo::phase(ss_gputiempo::Dibujos);\n'),
+    ('            const auto ssCopyStart=port_host_time_ns();\n',
+     '            const auto ssCopyStart=port_host_time_ns();\n'
+     '            ss_gputiempo::phase(phase==ss_render::Display ? ss_gputiempo::Xfb :\n'
+     '                                phase==ss_render::Depth ? ss_gputiempo::Z : ss_gputiempo::Color);\n'),
+    ('    const auto ssElapsed = port_host_time_ns() - ssStart;\n',
+     '    ss_gputiempo::endFrame();\n    const auto ssElapsed = port_host_time_ns() - ssStart;\n'),
+)
+
+
+def gputiempo(renderer_text):
+    """gl_renderer.cpp con las consultas de tiempo de GPU. (texto, None) o (original, motivo)."""
+    return apply_edits(renderer_text, GPUTIEMPO_EDITS)
+
+
+# ------------------------------------------- confianza en listas de display --
+# TUNA_SS_DLCONFIA=k (0 apagado). Cada llamada a una lista de display en caché
+# compara la lista entera con la copia guardada (__memcmpeq, 11 % del hilo GX)
+# y vuelve a calcular el hash de sus arreglos de vértices en cada época de
+# sincronía (hashRange, 18 %; unas 6 épocas por cuadro). Con k:
+#   * una lista ya comparada hace menos de k cuadros no se vuelve a comparar;
+#   * los arreglos se rehacen una vez cada k cuadros, sin mirar las épocas.
+# k=1 solo quita las repeticiones dentro del mismo cuadro. Si el juego
+# reescribe una lista o un arreglo a mitad de cuadro en la misma dirección,
+# se dibuja lo anterior hasta el cuadro siguiente (o k cuadros).
+DLCONFIA_EDITS = (
+    ('struct DlEntry {\n',
+     """// tuna-skyward: TUNA_SS_DLCONFIA=k (ver tools/runtime/ss_perf.py).
+static unsigned ssDlTrust() {
+    static const unsigned value = [] {
+        const char* e = getenv("TUNA_SS_DLCONFIA");
+        const int n = e ? atoi(e) : 0;
+        if (n > 0) port_log("[ss-dlconfia] listas y arreglos se verifican una vez cada %d cuadro(s)", n);
+        return n > 0 ? unsigned(n) : 0u;
+    }();
+    return value;
+}
+
+struct DlEntry {
+"""),
+    ('    bool drawsOnly = false;  // no register loads between the draws: replayed without parsing\n};\n',
+     """    bool drawsOnly = false;  // no register loads between the draws: replayed without parsing
+    u64 ssChecked = ~0ull;  // tuna-skyward: cuadro de la última comparación completa
+};
+
+// tuna-skyward: compara la lista con la copia guardada, salvo que ya se haya
+// comparado hace menos de TUNA_SS_DLCONFIA cuadros.
+static bool ssDlSame(DlEntry& e, const u8* data, u32 size, u64 frame) {
+    const unsigned k = ssDlTrust();
+    if (k && e.ssChecked != ~0ull && frame - e.ssChecked < k) return true;
+    if (memcmp(e.bytes.data(), data, size) != 0) return false;
+    e.ssChecked = frame;
+    return true;
+}
+"""),
+    ('        u64 serial = perFlush ? gStreamSerial : (gSyncEpoch ^ (frameNumber << 40));\n',
+     '        u64 serial = perFlush ? gStreamSerial\n'
+     '                   : ssDlTrust() ? (frameNumber / ssDlTrust()) | (1ull << 63)  // tuna-skyward\n'
+     '                                 : (gSyncEpoch ^ (frameNumber << 40));\n'),
+    ('e.bytes.size() == size && memcmp(e.bytes.data(), data, size) == 0 && depsCurrent(e)) {',
+     'e.bytes.size() == size && ssDlSame(e, data, size, frameNumber) && depsCurrent(e)) {'),
+    ('        e.lastUsed = frameNumber;\n        e.drawsOnly = true;\n',
+     '        e.lastUsed = frameNumber;\n        e.drawsOnly = true;\n        e.ssChecked = frameNumber;\n'),
+)
+
+
+def dlconfia(recorder_text):
+    """gx_recorder.cpp con TUNA_SS_DLCONFIA. (texto, None) o (original, motivo)."""
+    return apply_edits(recorder_text, DLCONFIA_EDITS)

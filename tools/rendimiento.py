@@ -36,6 +36,8 @@ RENDER = re.compile(r"\[ss-render\] modo=\d+ n=(\d+) ms_cuadro color=" + NUM + r
                     r".*? lotes=(\d+)")
 GXHILO = re.compile(r"\[ss-gxhilo\] cuadros=(\d+) paquetes=\d+ espera_juego_ms=" + NUM)
 GXHILO_MOTIVO = re.compile(r"espera_token_ms=" + NUM + r" sync_drawdone=\d+ espera_drawdone_ms=" + NUM)
+GPUTIEMPO = re.compile(r"\[ss-gputiempo\] n=\d+ ms_gpu_cuadro total=" + NUM + r" dibujos=" + NUM + r" color=" + NUM +
+                       r" z=" + NUM + r" xfb=" + NUM + r" formato=" + NUM)
 PERFIL = re.compile(r'perfil "([^"]+)": \d+ muestras \(' + NUM + r" ms de CPU\)")
 PERFIL_SEG = 20.0   # port_tuna_prof_report(20.0) en host.cpp
 FUNCION = re.compile(r"^\[tuna-gx\]\s+(propio|incl\.)\s+" + NUM + r"%\s+(.+?)\s*$")
@@ -71,6 +73,12 @@ CAMPOS = (
     ("gxhilo_espera", "[ss-gxhilo] espera del juego por cuadro (ms)"),
     ("gxhilo_token", "[ss-gxhilo] espera en token del PE (ms/cuadro)"),
     ("gxhilo_drawdone", "[ss-gxhilo] espera en draw done (ms/cuadro)"),
+    ("gpu_total", "[ss-gputiempo] GPU por cuadro (ms)"),
+    ("gpu_dibujos", "[ss-gputiempo] GPU dibujos (ms)"),
+    ("gpu_color", "[ss-gputiempo] GPU copias color (ms)"),
+    ("gpu_z", "[ss-gputiempo] GPU copias Z (ms)"),
+    ("gpu_xfb", "[ss-gputiempo] GPU XFB (ms)"),
+    ("gpu_formato", "[ss-gputiempo] GPU cambios de formato (ms)"),
     ("presenta_fps", "[ss-presenta] imágenes nuevas/s"),
     ("presenta_p95", "[ss-presenta] p95 intervalo (ms)"),
 )
@@ -137,6 +145,12 @@ class Arranque:
                 for campo, valor in zip(("color", "z", "xfb", "formato", "or", "resto"), m.groups()[1:7]):
                     self._anadir(campo, _f(valor))
                 self._anadir("lotes", int(m.group(8)) / n)
+                continue
+            m = GPUTIEMPO.search(linea)
+            if m:
+                for campo, valor in zip(("gpu_total", "gpu_dibujos", "gpu_color", "gpu_z", "gpu_xfb", "gpu_formato"),
+                                        m.groups()):
+                    self._anadir(campo, _f(valor))
                 continue
             m = GXHILO.search(linea)
             if m:

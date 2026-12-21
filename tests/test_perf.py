@@ -110,5 +110,23 @@ class Perf(unittest.TestCase):
                 fh.write("nada")
             self.assertIn("no aplicado", ss_perf.freno_vi(d))
 
+    def test_gputiempo(self):
+        text, motivo = ss_perf.gputiempo(con_anclas(ss_perf.GPUTIEMPO_EDITS))
+        self.assertIsNone(motivo)
+        self.assertIn('#include "ss_gputiempo.h"', text)
+        self.assertIn("ss_gputiempo::beginFrame();", text)
+        self.assertIn("ss_gputiempo::endFrame();", text)
+        self.assertEqual(text.count("ss_gputiempo::phase("), 4)
+        self.assertEqual(ss_perf.gputiempo("x")[1], '#include "ss_region.h"')
+
+    def test_dlconfia(self):
+        text, motivo = ss_perf.dlconfia(con_anclas(ss_perf.DLCONFIA_EDITS))
+        self.assertIsNone(motivo)
+        self.assertLess(text.index("static unsigned ssDlTrust()"), text.index("struct DlEntry {"))
+        self.assertLess(text.index("u64 ssChecked"), text.index("static bool ssDlSame("))
+        self.assertIn("ssDlSame(e, data, size, frameNumber) && depsCurrent(e)", text)
+        self.assertIn("(frameNumber / ssDlTrust()) | (1ull << 63)", text)
+        self.assertIn("e.ssChecked = frameNumber;\n", text)
+
 if __name__ == "__main__":
     unittest.main()
