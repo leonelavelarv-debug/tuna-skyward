@@ -309,6 +309,14 @@ la copia privada, compilar e instalar la prueba. Después de salir desde Ports,
 `bash scripts/mrt_h700.sh medir` compara imágenes nuevas y tiempos de cuadro.
 La guía explica cómo volver al respaldo y medir Z2 por separado.
 
+### Copias de posprocesado por cómputo
+
+La [prueba CS para H700](docs/CS_H700.md) escribe en hasta cuatro texturas
+RGBA8 por envío y mide la espera y el trabajo de los hilos de preparación y
+dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
+Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
+El instalador desactiva MRT y LOTES para aislar la comparación.
+
 ### Presentar directamente desde el EFB
 
 En la prueba del 17 de diciembre a las 22:58, PACK24 se activó en 8,416 de 16,391 conversiones. En ocho pares adyacentes con cuatro conversiones por cuadro y hasta 5 % de diferencia en lotes e índices se midieron 8.76 FPS con la ruta habitual y 8.65 con PACK24. Para aislar la siguiente prueba, deja PACK24 y REGION en 0.

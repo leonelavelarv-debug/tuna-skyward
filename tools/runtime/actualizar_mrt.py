@@ -24,14 +24,16 @@ def update(ws):
         src = stage / "tuna_gx/src"
         if not (src / "host.cpp").is_file() or "[ss-mrt]" not in (src / "host.cpp").read_text():
             sys.exit("No se pudo generar el host MRT. La instalación sigue intacta.")
-        names = ("ss_mrt.h", "ss_present.h", "gl_renderer.cpp", "host.cpp")
+        if "[ss-cs-inicio]" not in (src/"gl_renderer.cpp").read_text() or "ss_cs::trial.report()" not in (src/"host.cpp").read_text():
+            sys.exit("No se encontró la integración CS. Se conserva el runtime anterior.")
+        names = ("ss_mrt.h", "ss_present.h", "ss_cs.h", "gl_renderer.cpp", "host.cpp")
         for header in src.glob("ss_*.h"):
             local = dst / header.name
             if header.name not in names and (not local.is_file() or local.read_bytes()!=header.read_bytes()):
                 sys.exit(f"Cabecera incompatible {header.name}. Revisa la versión del runtime antes de continuar.")
         changed = [n for n in names if not (dst/n).exists() or (dst/n).read_bytes()!=(src/n).read_bytes()]
         if not changed:
-            print("MRT ya está integrado en la copia privada.")
+            print("MRT y CS ya están integrados en la copia privada.")
             return
         backup = Path(tempfile.mkdtemp(prefix="respaldo-mrt-",dir=ws))
         print("Respaldo de los archivos anteriores en", backup)

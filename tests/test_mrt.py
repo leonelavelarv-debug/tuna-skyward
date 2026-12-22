@@ -119,3 +119,71 @@ exec sh -c "${script//\/userdata\/roms\/ports\/tunaskyward/$CARD}"
         self.invoke("enviar",success=False)
         self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
         self.assertEqual(self.env.read_bytes(),self.orig)
+
+    def test_cs_installation(self):
+        self.invoke("cs","enviar",success=False)
+        self.assertEqual(self.env.read_bytes(),self.orig)
+        self.bin.write_bytes(self.bin.read_bytes()+b" ss-cs-inicio [ss-cs] [ss-cola]")
+        self.env.write_bytes(self.orig+b"TUNA_SS_CS=1\nTUNA_SS_COLA=0\nTUNA_SS_LOTES=2\n")
+        old=self.env.read_bytes()
+        self.invoke("cs","enviar")
+        backup, = self.card.glob(".mrt-*")
+        self.assertEqual(self.exe.read_bytes(), self.bin.read_bytes())
+        for key,expected in (("CS",2),("COLA",1),("MRT",0),("LOTES",0),("Z2",1),("ESPADA","stick")):
+            key="TUNA_SS_"+key+"="
+            self.assertEqual([s for s in self.env.read_text().splitlines() if s.startswith(key)], [key+str(expected)])
+        self.log.write_text("\n".join(list(cs_cycle())*3))
+        self.procenv["TMPDIR"]=str(self.card)
+        self.assertIn("Cumple el criterio",self.invoke("cs","medir"))
+        self.invoke("cs","normal")
+        self.assertIn("TUNA_SS_CS=0",self.env.read_text())
+        self.assertIn("TUNA_SS_COLA=0",self.env.read_text())
+        self.assertEqual(self.exe.read_bytes(),self.bin.read_bytes())
+        self.invoke("cs","restaurar","KNULLI",backup.name)
+        self.assertEqual(self.env.read_bytes(),old)
+        self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
+
+
+def cs_cycle(gain=6):
+    for step, route in enumerate((0, 1, 1, 0)):
+        n=100+route*gain
+        yield (f"[ss-presenta] modo=1 ruta=1 vsync=1 segundos=10 nuevas={n} "
+               f"intervalos={n-1} p95_ms={130-route*2} negras=0")
+        yield (f"[ss-cs] modo=2 ruta={route} paso={step} cuadros={n} aptos={n} "
+               f"candidatas={n*3} salidas={route*n*3} envios={route*n*2} frias=0 "
+               f"render_ms={76-route*4} cpu_ms=17 copias_ms=15 lotes=482 indices=322000")
+        yield (f"[ss-cola] modo=1 muestras={n} pedido_ms=1 preparar_ms=24 solape_ms=18 "
+               "listo_ms=1 valla_ms=0.1 fallos=0 anticipados=1")
+
+
+class Compute(unittest.TestCase):
+    def test_ultima_ejecucion(self):
+        old = list(cycle()) * 3
+        self.assertIn("Sin muestras de CS", report.report(old, cs=True))
+        rows = ["[tuna-gx] [ss-cs-inicio] modo=0 prueba=0 cola=1"]
+        self.assertIn("modo=0 prueba=0", report.report(rows, cs=True))
+        rows += ["== Tuna Skyward", "[tuna-gx] [ss-cs-inicio] modo=2 prueba=1 cola=1"]
+        rows += list(cs_cycle()) * 3
+        self.assertIn("Cumple el criterio", report.report(rows, cs=True))
+        self.assertIn("Sin muestras de CS", report.report(rows + ["== Tuna Skyward"] + old, cs=True))
+
+    def test_comparacion(self):
+        rows = list(cs_cycle())
+        text = report.report(rows*3)
+        self.assertIn("Cumple el criterio", text)
+        self.assertIn("1908 destinos con 1272", text)
+        self.assertIn("12 pedidos anticipados", text)
+        self.assertIn("Mantener el control", report.report(list(cs_cycle(2))*3))
+        self.assertIn("Faltan ciclos", report.report(rows*2))
+        self.assertIn("Mantener el control", report.report([s.replace("render_ms=72","render_ms=81") for s in rows]*3))
+
+    def test_exclusion(self):
+        for old, new in (("muestras=106","muestras=105"),("candidatas=300","candidatas=200"),
+                         ("fallos=0","fallos=1"),("indices=322000","indices=0"),
+                         ("salidas=318","salidas=0"),("envios=212","envios=10"),
+                         ("lotes=482","lotes=950"),("negras=0","negras=1"),
+                         ("solape_ms=18","incompleto")):
+            rows = list(cs_cycle())
+            i = next(i for i,s in enumerate(rows) if old in s)
+            rows[i]=rows[i].replace(old,new)
+            self.assertIn("0 ciclos",report.report(rows*3),old)

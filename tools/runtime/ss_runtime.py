@@ -1499,6 +1499,157 @@ void ssWaitPrepared() {
 }
 
 
+# La prueba de cómputo se aplica por último. Si la variante local no tiene
+# alguna de estas anclas, conservar las optimizaciones previas del port.
+CS_EDITS = {
+    "gl_renderer.cpp": (
+        ('#include "ss_mrt.h"', '#include "ss_mrt.h"\n#include "ss_cs.h"'),
+        ('    ss_mrt::Pipeline ssMrt;', '    ss_mrt::Pipeline ssMrt;\n    ss_cs::Pipeline ssCs;'),
+        ('    ss_mrt::trial={};', '''    ss_cs::trial={};
+    const unsigned ssCsOption=ss_cs::requested();
+    if (ssCsOption && !ss_copies::batches() && ssCs.init()) ss_cs::trial.mode=ssCsOption;
+    if (getenv("TUNA_SS_CS"))
+        port_log("[ss-cs-inicio] modo=%u prueba=%u cola=%u",ss_cs::trial.mode,
+                 unsigned(ssCs.program!=0),unsigned(ss_cs::refill()));
+    ss_mrt::trial={};'''),
+        ('    const auto ssStart = port_host_time_ns();', '''    auto& ssTrial=ss_cs::trial;
+    const int64_t ssCpuStart=ssTrial.mode ? ss_cs::cpuTime() : 0;
+    const auto ssStart = port_host_time_ns();'''),
+        ('    ss_mrt::Batch<Item> ssTiles;', '''    ss_mrt::Batch<Item> ssTiles;
+    unsigned ssCandidates=0;
+    const bool ssCompute=ssTrial.mode && ssCs.program && ssFlat && !gTunaDebugView &&
+        !ssBatches && efb.width==640 && efb.height==528 && efb.color;'''),
+        ('            const bool rowEnd=ssInRow && ssIndex+1==ssRow.end;', '''            if (ssCompute && !ssInRow && !cached && action==ss_copies::Write &&
+                phase==ss_render::Color && ss_cs::region(it)) {
+                ss_cs::Batch batch;
+                CopyTex* targets[4]{};
+                // Mismo formato EFB y ningún dibujo, marcador ni borrado
+                // intermedio. Los destinos fríos pasan por copyTex normal.
+                for (unsigned k=0;k<4 && ssIndex+k<items.size();++k) {
+                    const Item& part=items[ssIndex+k];
+                    if (part.type!=IT_COPY || part.copyPixFmt!=it.copyPixFmt ||
+                        ssPlan.at(ssOrdinal-1+k)!=ss_copies::Write || !ss_cs::region(part)) break;
+                    const auto* cp=part.copy;
+                    const u32 addr=(cp[3]&ss_copies::mask)<<5;
+                    if (isKeptEfbCopy(addr)) break;
+                    const int w=1+(cp[2]&1023), h=1+((cp[2]>>10)&1023);
+                    auto hit=copies.find(copyKey(copySlot,addr));
+                    if (hit==copies.end() || hit->second.w!=w || hit->second.h!=h ||
+                        hit->second.format!=GL_RGBA8 || !hit->second.fbo) {
+                        if (!k) ++ssTrial.w.miss;
+                        break;
+                    }
+                    if (!batch.add(cur->color,hit->second.tex,cp[1]&1023,
+                                   cur->height-1-int((cp[1]>>10)&1023),w,h,
+                                   (part.copyPixFmt&7)==0 || (cp[9]&0x78)==0x40)) break;
+                    targets[k]=&hit->second;
+                    if (!ssTrial.active() || (cp[9]&ss_copies::clear)) break;
+                }
+                ssCandidates+=batch.count;
+                if (batch.count && ssTrial.active()) {
+                    ssCs.dispatch(cur->color,batch);
+                    for (unsigned j=0;j<batch.count;++j) targets[j]->frame=this->cur->number;
+                    ssIndex+=batch.count-1;
+                    ssOrdinal+=batch.count-1;
+                    const Item& last=items[ssIndex];
+                    // Una copia ordinaria anterior pudo omitir la restauración
+                    // del EFB. El borrado original también lo vuelve a enlazar.
+                    if (last.copy[9]&ss_copies::clear)
+                        doCopy(last,*cur,r,false,false,false,nullptr,true);
+                    else glBindFramebuffer(GL_FRAMEBUFFER,cur->fbo);
+                    const auto ns=port_host_time_ns()-ssCopyStart;
+                    ssTrial.w.copy+=ns;
+                    ssTrial.w.outputs+=batch.count;
+                    ++ssTrial.w.calls;
+                    ss_copies::stats.issued+=batch.count;
+                    ss_render::profile.calls[phase]+=batch.count;
+                    ss_render::profile.ns[phase]+=ns;
+                    ssGroupNext=nullptr;
+                    ssSegment={};
+                    lastProgram=lastVao=~0u;
+                    gs.forget();
+                    continue;
+                }
+            }
+            const bool rowEnd=ssInRow && ssIndex+1==ssRow.end;'''),
+        ('                if (trace.postFx) {', '''                if (ssCompute && !ssInRow && phase==ss_render::Color && ss_cs::region(it))
+                    ssTrial.w.copy+=ns;
+                if (trace.postFx) {'''),
+        ('    ssMenu.finish();', '''    if (ssTrial.mode) ssTrial.finish(ssStart,ssElapsed,ssCpuStart,ssCandidates,
+        ss_render::profile.draws-ssFirstDraw,this->cur->indices.size());
+    ssMenu.finish();'''),
+        ('    ss_vbo::Sample ssVbo;', '    ss_vbo::Sample ssVbo;\n    ss_cs::Times ssTimes;'),
+        ('    bool stashMust = false;', '''    bool stashMust = false;
+    int64_t ssWantedAt=0, ssStashAt=0;
+    bool ssEarly=false;'''),
+        ('    void requestLatest();','    bool requestLatest(bool onlyEmpty=false);'),
+        ('void Renderer::Impl::requestLatest() {', 'bool Renderer::Impl::requestLatest(bool onlyEmpty) {'),
+        ('''    if (wanted && wantedMust) {
+        return;
+    }
+    bool must = false;''','''    if (wanted && (wantedMust || onlyEmpty)) return false;
+    int64_t ssTime=0;
+    bool must = false;'''),
+        ('        must = stashMust;', '        must = stashMust;\n        ssTime=ssStashAt;'),
+        ('''        if (!next) {
+            return;
+        }
+        lastRequested = next->number;''','''        if (!next) return false;
+        if (ss_cs::trial.mode) ssTime=port_host_time_ns();
+        lastRequested = next->number;'''),
+        ('''        stashMust = must;
+        return;
+    }
+    wanted = std::move(next);
+    wantedMust = must;
+    workCv.notify_one();''','''        stashMust = must;
+        ssStashAt=ssTime;
+        return false;
+    }
+    ssWantedAt=ssTime;
+    ssEarly=onlyEmpty;
+    wanted = std::move(next);
+    wantedMust = must;
+    workCv.notify_one();
+    return true;'''),
+        ('''            out = spare ? std::move(spare) : std::unique_ptr<Prepared>(new Prepared());
+        }''','''            out = spare ? std::move(spare) : std::unique_ptr<Prepared>(new Prepared());
+            out->ssTimes={};
+            out->ssTimes.request=ssWantedAt;
+            out->ssTimes.early=ssEarly;
+        }
+        // Con el cuadro obligatorio en manos del trabajador, pedir el siguiente
+        // sin esperar a otra llamada del presentador. Nunca sustituir wanted.
+        if (mustBuilt && ss_cs::refill()) requestLatest(true);'''),
+        ('        workerBuilder.build(std::move(frame), *out);','''        if (ss_cs::trial.mode) out->ssTimes.begin=t0;
+        workerBuilder.build(std::move(frame), *out);'''),
+        ('    int pickFrameBuf();','    int pickFrameBuf(ss_cs::Times& sample);'),
+        ('int Renderer::Impl::pickFrameBuf() {','int Renderer::Impl::pickFrameBuf(ss_cs::Times& sample) {'),
+        ('        glClientWaitSync(fence, 0, 200000000);','''        const auto start=sample.begin ? port_host_time_ns() : 0;
+        const GLenum status=glClientWaitSync(fence, 0, 200000000);
+        if (sample.begin) {
+            sample.fence=port_host_time_ns()-start;
+            sample.failed=status==GL_TIMEOUT_EXPIRED || status==GL_WAIT_FAILED;
+        }'''),
+        ('freshCopies, pickFrameBuf());','freshCopies, pickFrameBuf(out->ssTimes));'),
+        ('        port_perf_prepare(port_host_time_ns() - t0);','''        const auto ssBuiltAt=port_host_time_ns();
+        out->ssTimes.end=ssBuiltAt;
+        port_perf_prepare(ssBuiltAt - t0);'''),
+        ('        built = std::move(out);','''        if (out->ssTimes.begin) out->ssTimes.ready=port_host_time_ns();
+        built = std::move(out);'''),
+        ('        done = std::move(im.built);','''        done = std::move(im.built);
+        if (done && ss_cs::trial.mode)
+            ss_cs::trial.take(done->ssTimes,port_host_time_ns());'''),
+    ),
+    "host.cpp": (
+        ('#include "ss_mrt.h"', '#include "ss_mrt.h"\n#include "ss_cs.h"'),
+        ('            if (ssMrt.mode) {','            ss_cs::trial.report();\n            if (ssMrt.mode) {'),
+        ('ssMrt.mode) ssPolicy.swap','ssMrt.mode || ss_cs::trial.mode) ssPolicy.swap'),
+        ('ssMrt.mode) {\n                const auto& w = ssPolicy.window;', 'ssMrt.mode || ss_cs::trial.mode) {\n                const auto& w = ssPolicy.window;'),
+    ),
+}
+
+
 def patch_present(src, work, patched):
     host = os.path.join(src, "src", "host.cpp")
     if os.path.isfile(host):
@@ -1509,6 +1660,15 @@ def patch_present(src, work, patched):
                     print("AVISO: PRESENTA desactivado por cambio en", name, old.splitlines()[0])
                     return work
                 files[name] = files[name].replace(old, new)
+        cs = files.copy()
+        for name, edits in CS_EDITS.items():
+            for old, new in edits:
+                if cs[name].count(old) != 1:
+                    print("AVISO: CS desactivado por cambio en", name, old.splitlines()[0])
+                    patched["host.cpp"] = files["host.cpp"]
+                    return files["gl_renderer.cpp"]
+                cs[name] = cs[name].replace(old, new)
+        files = cs
         patched["host.cpp"] = files["host.cpp"]
         return files["gl_renderer.cpp"]
     print("AVISO: PRESENTA desactivado por falta de host.cpp")
@@ -1551,7 +1711,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_cs.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

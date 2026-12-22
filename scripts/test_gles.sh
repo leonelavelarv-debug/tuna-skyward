@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Con Mesa en WSL/Linux: probar el shader real sobre píxeles de profundidad conocidos.
 set -euo pipefail
-export TUNA_SS_FILA=0 TUNA_SS_FETCH=0 TUNA_SS_POSTFX=0 TUNA_SS_PRESENTA=0 TUNA_SS_POST=0 TUNA_SS_REGISTRO=0
+export TUNA_SS_CS=0 TUNA_SS_COLA=0 TUNA_SS_MRT=0 TUNA_SS_FILA=0 TUNA_SS_FETCH=0 TUNA_SS_POSTFX=0 TUNA_SS_PRESENTA=0 TUNA_SS_POST=0 TUNA_SS_REGISTRO=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
 GX="${1:-$WS/runtime-skyward-soup01/tuna_gx}"
@@ -67,6 +67,13 @@ if [[ ${SS_TEST_MESA_FALLBACK:-0} = 1 ]]; then
       TUNA_SS_TILES=1 TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_POST=0 TUNA_SS_COPIAS=7 \
       TUNA_SS_RENDER=7 EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 fi
+
+# Copias de posprocesado sin cambiar de framebuffer, con y sin FETCH.
+for fetch in 0 1; do
+    TUNA_SS_CS=2 TUNA_SS_COLA=1 TUNA_SS_FETCH="$fetch" TUNA_DEBUG=0 TUNA_SS_TILES=1 \
+      TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
+      TUNA_SS_FILA=1 EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+done
 
 # Comparar los triángulos y el estado de los vértices con el camino original.
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \

@@ -1,2 +1,3 @@
 scripts/desplegar_xfb_ssh.sh text eol=lf
 scripts/mrt_h700.sh text eol=lf
+scripts/cs_h700.sh text eol=lf

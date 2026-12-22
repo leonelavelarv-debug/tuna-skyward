@@ -110,7 +110,40 @@ static void records(Recorder& r) {
     puts("OK registro directo, lote mixto y salto de VBO");
 }
 
+static void queueCases() {
+    Renderer::Impl im;
+    auto a=std::make_shared<Frame>(),b=std::make_shared<Frame>();
+    a->number=10; b->number=11;
+    a->copyAddrs={1,2}; b->copyAddrs={1};
+    im.wanted=a;
+    im.stash=b;
+    im.ssStashAt=9;
+    assert(!im.requestLatest(true));
+    assert(im.wanted==a && im.stash==b && !im.wantedMust);
+    assert(!im.requestLatest());
+    assert(im.wanted==a && im.wantedMust && im.stash==b);
+    assert(!im.requestLatest(true) && im.wanted==a);
+    auto first=std::move(im.wanted);
+    im.wantedMust=false;
+    assert(im.requestLatest(true));
+    assert(first==a && im.wanted==b && !im.stash && im.ssEarly && im.ssWantedAt==9);
+    assert(!im.requestLatest(true));
+    ss_cs::Trial v;
+    v.mode=2;
+    v.lastStart=120;
+    v.lastEnd=155;
+    v.take({100,110,140,145,7,0,1},150);
+    assert(v.w.samples==1 && v.w.queue==10 && v.w.prepare==30 && v.w.fence==7);
+    assert(v.w.overlap==20 && v.w.take==5 && v.w.early==1);
+    v.take({110,90,200,200},220);
+    assert(v.w.samples==1);
+    v.take({115,180,210,220,5,1,0},250);
+    assert(v.w.overlap==20 && v.w.timeouts==1);
+    puts("OK CS cola anticipada, cuadro obligatorio y marcas de tiempo");
+}
+
 int main() {
+    queueCases();
     auto r = std::make_unique<Recorder>();
     for (u32 flags : {0x2au, 0x202bu, 0x28u, 0x20u, 0x3fffu}) {
         auto e = model(flags);

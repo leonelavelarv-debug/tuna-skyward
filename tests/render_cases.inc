@@ -294,6 +294,7 @@ void main(){c=vec4(1,0,0,1);})";
 }
 
 #include "menu_efb_cases.inc"
+#include "cs_cases.inc"
 #include "xfb_cases.inc"
 
 // Ejecutar la lista real. El primer destino se sobrescribe, el segundo se
@@ -343,6 +344,7 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     menuCases(im,r,src);
     postFxCases(im,r,src);
     xfbCases(im,r,src);
+    csCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }
 // Se compara la lectura como textura, porque glReadPixels por sí solo
