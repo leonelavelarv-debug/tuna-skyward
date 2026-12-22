@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 profile=mrt
-if [[ ${1:-} == cs ]]; then profile=cs; shift; fi
+if [[ ${1:-} == cs || ${1:-} == flujo ]]; then profile=$1; shift; fi
 action=${1:-iniciar}
 ip=${2:-KNULLI}
 export WS=${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}
@@ -15,8 +15,14 @@ usage() {
 case "$action" in
     iniciar|enviar|compilar|medir) (( $#<=2 )) || usage ;;
     z2) [[ $profile == mrt && $# -le 2 ]] || usage ;;
-    normal) [[ $profile == cs && $# -le 2 ]] || usage ;;
-    restaurar) [[ $# == 3 && $3 =~ ^[.]mrt-[A-Za-z0-9]{6}$ ]] || usage ;;
+    normal) [[ $profile != mrt && $# -le 2 ]] || usage ;;
+    restaurar)
+        [[ $# == 3 ]] || usage
+        if [[ $profile == flujo ]]; then
+            [[ $3 =~ ^[.]flujo-[A-Za-z0-9]{6}$ ]] || usage
+        else
+            [[ $3 =~ ^[.]mrt-[A-Za-z0-9]{6}$ ]] || usage
+        fi ;;
     *) usage ;;
 esac
 [[ $ip == KNULLI || $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || usage
@@ -24,7 +30,11 @@ if [[ $action == iniciar || $action == compilar ]]; then
     command -v docker >/dev/null && docker info >/dev/null ||
         { echo 'Enciende Docker Desktop con integración WSL.' >&2; exit 1; }
     export JUEGO=SOUP01 TUNA_LIMPIAR=0
-    python3 tools/runtime/actualizar_mrt.py "$WS"
+    if [[ $profile == flujo ]]; then
+        python3 tools/runtime/actualizar_flujo.py "$WS"
+    else
+        python3 tools/runtime/actualizar_mrt.py "$WS"
+    fi
     gx="$WS/runtime-skyward-soup01/tuna_gx/src"
     grep -q 'ss-mrt-inicio' "$gx/gl_renderer.cpp" && grep -q '\[ss-mrt\]' "$gx/host.cpp" &&
         grep -q 'ssDraw.take' "$gx/host.cpp" ||
@@ -33,9 +43,13 @@ if [[ $action == iniciar || $action == compilar ]]; then
         grep -q 'ss-cs-inicio' "$gx/gl_renderer.cpp" && grep -q 'ss_cs::trial.report()' "$gx/host.cpp" ||
             { echo 'Falta la integración CS en la copia privada.' >&2; exit 1; }
     fi
+    if [[ $profile == flujo ]]; then
+        grep -q 'ss_flujo::trial.init' "$gx/gl_renderer.cpp" && grep -q 'ss_flujo::trial.report' "$gx/host.cpp" ||
+            { echo 'Falta el paso 4 en la copia privada.' >&2; exit 1; }
+    fi
     bash scripts/compilar_aarch64.sh
-    if [[ $action == compilar ]]; then exit 0; fi
-    action=enviar
+    if [[ $action == compilar && $profile != flujo ]]; then exit 0; fi
+    if [[ $action == iniciar ]]; then action=enviar; fi
 fi
 connect_console() {
     echo "KNULLI en $ip. Introduce la contraseña de root cuando la pida SSH." >&2
@@ -48,7 +62,9 @@ if [[ $action == medir ]]; then
     log=$(mktemp "${TMPDIR:-/tmp}/tuna-mrt.XXXXXX")
     connect_console 'cat /userdata/roms/ports/tunaskyward/launcher.log' > "$log"
     echo "Registro local guardado en $log"
-    if [[ $profile == cs ]]; then
+    if [[ $profile == flujo ]]; then
+        python3 tools/analizar_flujo.py "$log"
+    elif [[ $profile == cs ]]; then
         python3 tools/analizar_mrt.py "$log" --cs
     else
         python3 tools/analizar_mrt.py "$log"
@@ -57,13 +73,20 @@ if [[ $action == medir ]]; then
 fi
 file=/dev/null
 hash=none
-if [[ $action == enviar ]]; then
+if [[ $action == enviar || $action == compilar ]]; then
     file="$(cd "$WS/../.." && pwd)/build-skyward-aarch64/tunaskyward"
     [[ -s $file ]] && grep -aq 'ss-mrt-inicio' "$file" && grep -aq '\[ss-mrt\]' "$file" ||
         { echo "Falta la compilación MRT en $file" >&2; exit 1; }
     if [[ $profile == cs ]]; then
         grep -aq 'ss-cs-inicio' "$file" && grep -aq '\[ss-cs\]' "$file" && grep -aq '\[ss-cola\]' "$file" ||
             { echo "El ejecutable no contiene CS. Se cancela el envío." >&2; exit 1; }
+    fi
+    if [[ $profile == flujo ]]; then
+        for label in '[ss-flujo-inicio]' '[ss-flujo]' '[ss-flujo-cola]' '[ss-flujo-gpu]' '[ss-gxhilo-inicio]' '[ss-freno]' '[ss-reverb]'; do
+            LC_ALL=C grep -aFq "$label" "$file" ||
+                { echo "Falta $label en el ejecutable. Se conserva la versión de la consola." >&2; exit 1; }
+        done
+        if [[ $action == compilar ]]; then echo "Flujo verificado en $file"; exit 0; fi
     fi
     hash=$(sha256sum "$file" | cut -d' ' -f1)
 fi
@@ -83,14 +106,45 @@ case "$action" in
     restaurar) [ -f "$saved/env.txt" ] && [ -f "$saved/listo" ] ||
         { echo "Respaldo no valido"; exit 1; } ;;
 esac
-dir=$(mktemp -d .mrt-XXXXXX)
+prefix=.mrt
+if [ "$profile" = flujo ]; then prefix=.flujo; fi
+dir=$(mktemp -d "$prefix-XXXXXX")
 cp env.txt "$dir/env.txt"
 if [ -f launcher.log ]; then cp launcher.log "$dir/launcher.log"; fi
 if [ "$action" = restaurar ]; then
     cp "$saved/env.txt" "$dir/config"
     if [ -s "$saved/tunaskyward" ]; then cp "$saved/tunaskyward" "$dir/nuevo"; fi
+elif [ "$profile" = flujo ]; then
+    if [ "$action" = normal ]; then
+        sed "/^TUNA_SS_FLUJO=/d" env.txt > "$dir/config"
+    else
+        cat > "$dir/nuevo"
+        echo "$hash  $dir/nuevo" | sha256sum -c -
+        sed -E "/^TUNA_(PROFILE|SYNC_LAG|SS_(LOTES|MENU|TILES|POST|FILA|PRESENTA|POSTFX|REGISTRO|Z2|FETCH|VBO|REGION|PACK24|RES|GXHILO|FRENO|REVERB|GPUTIEMPO|DLCONFIA|MRT|CS|COLA|XFB|FLUJO))=/d" env.txt > "$dir/config"
+        if [ -s "$dir/config" ]; then printf "\n" >> "$dir/config"; fi
+        cat >> "$dir/config" <<FLOW
+TUNA_SS_LOTES=0
+TUNA_SS_MENU=3
+TUNA_SS_TILES=1
+TUNA_SS_POST=0
+TUNA_SS_FILA=1
+TUNA_SS_PRESENTA=1
+TUNA_SS_POSTFX=0
+TUNA_SS_REGISTRO=0
+TUNA_SS_Z2=0
+TUNA_SS_FETCH=1
+TUNA_SS_VBO=1
+TUNA_SS_REGION=0
+TUNA_SS_PACK24=0
+TUNA_SS_RES=100
+TUNA_SS_GXHILO=1
+TUNA_SS_FRENO=1
+TUNA_SS_REVERB=1
+TUNA_SS_FLUJO=4
+FLOW
+    fi
 elif [ "$action" = normal ]; then
-    sed -E "/^TUNA_SS_(CS|COLA|MRT|LOTES)=/d" env.txt > "$dir/config"
+    sed -E "/^TUNA_SS_(CS|COLA|MRT|LOTES|FLUJO)=/d" env.txt > "$dir/config"
     printf "\nTUNA_SS_CS=0\nTUNA_SS_COLA=0\nTUNA_SS_MRT=0\nTUNA_SS_LOTES=0\n" >> "$dir/config"
 else
     cs=0; cola=0
@@ -102,7 +156,7 @@ else
     else
         z=2; mrt=0
     fi
-    sed -E "/^TUNA_(SCALE|DEBUG|SS_(EFB|RENDER|COPIAS|LOTES|MENU|TILES|MULTIREC|PARES|FILA|FETCH|PRESENTA|VBO|POST|POSTFX|REGISTRO|REGION|PACK24|XFB|MRT|Z2|CS|COLA))=/d" env.txt > "$dir/config"
+    sed -E "/^TUNA_(SCALE|DEBUG|SS_(EFB|RENDER|COPIAS|LOTES|MENU|TILES|MULTIREC|PARES|FILA|FETCH|PRESENTA|VBO|POST|POSTFX|REGISTRO|REGION|PACK24|XFB|MRT|Z2|CS|COLA|FLUJO))=/d" env.txt > "$dir/config"
     cat >> "$dir/config" <<PROFILE
 
 TUNA_DEBUG=0
@@ -149,5 +203,6 @@ trap - EXIT
 sync
 echo "Listo. Abre el juego en Ports. Respaldo $dir"
 if [ "$profile" = cs ] && [ "$action" = enviar ]; then echo "CS=2 COLA=1 LOTES=0 MRT=0"; fi
+if [ "$profile" = flujo ] && [ "$action" = enviar ]; then echo "17 ajustes del perfil H700 y TUNA_SS_FLUJO=4"; fi
 echo "Para deshacerlo usa la opcion restaurar con ese nombre de respaldo."
 ' < "$file"

@@ -142,17 +142,98 @@ static void queueCases() {
     puts("OK CS cola anticipada, cuadro obligatorio y marcas de tiempo");
 }
 
+static void flowQueueCases() {
+    auto& t=ss_flujo::trial;
+    auto& g=ss_flujo::gate;
+    t.mode=4;
+    t.report();
+    assert(t.step==0);
+    for (unsigned route:{0,1,3,2,2,3,1,0}) {
+        assert(t.route()==route);
+        t.w.eligible=1;
+        t.report();
+    }
+    t.mode=1;
+    t.onWait(.005);
+    assert(!g.open.load());
+    t.heavy=true;
+    t.onWait(.0001);
+    assert(!g.open.load());
+    t.onWait(.004);
+    assert(g.open.load() && !g.reserve(10,false));
+    Renderer::Impl im;
+    auto a=std::make_shared<Frame>(),b=std::make_shared<Frame>();
+    a->number=10; b->number=11;
+    a->copyAddrs={1,2}; b->copyAddrs={1,2};
+    im.stash=a;
+    assert(im.requestLatest() && im.ssHold && !im.wantedMust);
+    assert(g.lag(10,9)==0 && g.lag(10,9)==0 && g.grants==1);
+    assert(g.lag(11,9)==2 && g.lag(11,10)==1);
+    im.stash=b;
+    assert(!im.requestLatest() && im.stash==b && im.wanted==a);
+    im.wanted.reset();
+    im.ssHold=false;
+    im.stashMust=true;
+    assert(im.requestLatest() && im.wantedMust && !im.ssHold);
+    for (int i=0;i<6;++i) {
+        t.w.targets++;
+        t.finish(10,5,0,t.w.targets-1);
+    }
+    assert(!g.open.load() && g.lag(10,9)==1);
+    t.take({1,9,13,15,1,0,0},17);
+    assert(t.w.samples==1 && t.w.overlap==3 && t.w.ready==2 && t.w.fence==1);
+    t={};
+    puts("OK flujo, permiso acotado, cuadro protegido y caducidad");
+}
+
 int main() {
     queueCases();
+    flowQueueCases();
+    for (unsigned kind:{0x80,0x88,0x90,0x98,0xa0,0xa8,0xb0,0xb8}) {
+        Builder wide{},fast{};
+        fast.ssNarrow=true;
+        for (unsigned n:{1,2,3,4,5,11,20,127,4096}) {
+            fast.ssAppend(kind,5,n,nullptr);
+            wide.ssAppend(kind,5,n,nullptr);
+        }
+        ss_mesh::Indices mesh={0,1,2,3,2,1};
+        fast.ssAppend(0x90,65531,4,&mesh);
+        wide.ssAppend(0x90,65531,4,&mesh);
+        assert(fast.ssNarrow && fast.indices.empty());
+        assert(fast.ssCount()==wide.indices.size());
+        assert(std::equal(fast.ssCompact.begin(),fast.ssCompact.end(),wide.indices.begin()));
+        fast.ssAppend(0x90,65532,4,&mesh);
+        wide.ssAppend(0x90,65532,4,&mesh);
+        assert(!fast.ssNarrow && fast.ssCompact.empty() && fast.indices==wide.indices);
+    }
+    puts("OK flujo, índices 16/32, ocho primitivas y límite 65535");
     auto r = std::make_unique<Recorder>();
     for (u32 flags : {0x2au, 0x202bu, 0x28u, 0x20u, 0x3fffu}) {
         auto e = model(flags);
         auto slow = e;
         slow.mesh.hits = 3;  // mantener la ruta original para comparar
         auto a = build(*r, slow);
+        ss_flujo::narrow=true;
+        auto direct=build(*r,slow);
+        ss_flujo::narrow=false;
+        assert(direct.indices.empty() && direct.ssCount()==a.indices.size());
+        assert(std::equal(direct.ssCompact.begin(),direct.ssCompact.end(),a.indices.begin()));
+        assert(direct.items.size()==a.items.size());
+        for (size_t i=0;i<a.items.size();++i) {
+            assert(a.items[i].idxOffset==direct.items[i].idxOffset);
+            assert(a.items[i].idxCount==direct.items[i].idxCount);
+        }
         auto cold = build(*r, e);
         auto b = build(*r, e);
         assert(e.mesh.indices && b.frame->ssIndices.size()==3);
+        {
+            ss_flujo::narrow=true;
+            auto packed=build(*r,e);
+            ss_flujo::narrow=false;
+            assert(packed.indices.empty() && packed.ssCount()==b.indices.size());
+            assert(std::equal(packed.ssCompact.begin(),packed.ssCompact.end(),b.indices.begin()));
+            assert(packed.items.size()==b.items.size());
+        }
         assert(a.frame->draws==b.frame->draws && a.frame->draws==270);
         assert(b.frame->verts.size() < a.frame->verts.size());
         assert(b.frame->cmds.size() < a.frame->cmds.size());

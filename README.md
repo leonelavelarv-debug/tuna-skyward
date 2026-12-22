@@ -317,6 +317,14 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
+### Paso 4 · Preparación y copias de posprocesado en H700
+
+La [guía del paso 4](docs/Flujo_H700.md) explica la comparación entre tu
+perfil habitual y tres cambios individuales. Con SOUP01 y la copia privada
+del paso 3 ya preparada, usa en WSL `bash scripts/flujo_h700.sh iniciar KNULLI`.
+Después de salir del juego, ejecuta `bash scripts/flujo_h700.sh medir KNULLI`.
+El script verifica que el nuevo binario conserve GXHILO, FRENO y reverberación.
+
 ### Presentar directamente desde el EFB
 
 En la prueba del 17 de diciembre a las 22:58, PACK24 se activó en 8,416 de 16,391 conversiones. En ocho pares adyacentes con cuatro conversiones por cuadro y hasta 5 % de diferencia en lotes e índices se midieron 8.76 FPS con la ruta habitual y 8.65 con PACK24. Para aislar la siguiente prueba, deja PACK24 y REGION en 0.

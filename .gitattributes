@@ -1,3 +1,6 @@
 scripts/desplegar_xfb_ssh.sh text eol=lf
 scripts/mrt_h700.sh text eol=lf
 scripts/cs_h700.sh text eol=lf
+scripts/flujo_h700.sh text eol=lf
+scripts/compilar_aarch64.sh text eol=lf
+tools/runtime/ss_flujo.h text eol=lf

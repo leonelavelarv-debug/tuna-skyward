@@ -1668,7 +1668,15 @@ def patch_present(src, work, patched):
                     patched["host.cpp"] = files["host.cpp"]
                     return files["gl_renderer.cpp"]
                 cs[name] = cs[name].replace(old, new)
-        files = cs
+        try:
+            if __package__:
+                from . import actualizar_flujo
+            else:
+                import actualizar_flujo
+            files = actualizar_flujo.patch(cs)
+        except ValueError as exc:
+            print("AVISO de flujo del paso 4", exc)
+            files = cs
         patched["host.cpp"] = files["host.cpp"]
         return files["gl_renderer.cpp"]
     print("AVISO: PRESENTA desactivado por falta de host.cpp")
@@ -1711,7 +1719,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_cs.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_cs.h", "ss_flujo.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

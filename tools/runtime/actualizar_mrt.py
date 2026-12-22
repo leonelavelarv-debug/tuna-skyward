@@ -26,7 +26,7 @@ def update(ws):
             sys.exit("No se pudo generar el host MRT. La instalación sigue intacta.")
         if "[ss-cs-inicio]" not in (src/"gl_renderer.cpp").read_text() or "ss_cs::trial.report()" not in (src/"host.cpp").read_text():
             sys.exit("No se encontró la integración CS. Se conserva el runtime anterior.")
-        names = ("ss_mrt.h", "ss_present.h", "ss_cs.h", "gl_renderer.cpp", "host.cpp")
+        names = ("ss_mrt.h", "ss_present.h", "ss_cs.h", "ss_flujo.h", "gl_renderer.cpp", "host.cpp")
         for header in src.glob("ss_*.h"):
             local = dst / header.name
             if header.name not in names and (not local.is_file() or local.read_bytes()!=header.read_bytes()):

@@ -120,6 +120,25 @@ exec sh -c "${script//\/userdata\/roms\/ports\/tunaskyward/$CARD}"
         self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
         self.assertEqual(self.env.read_bytes(),self.orig)
 
+    def test_flujo(self):
+        self.invoke("flujo","enviar",success=False)
+        self.bin.write_bytes(self.bin.read_bytes()+b" [ss-flujo-inicio] [ss-flujo] [ss-flujo-cola] [ss-flujo-gpu] [ss-reverb]")
+        self.invoke("flujo","enviar",success=False)
+        self.assertEqual(self.env.read_bytes(),self.orig)
+        self.bin.write_bytes(self.bin.read_bytes()+b" [ss-gxhilo-inicio] [ss-freno]")
+        self.invoke("flujo","enviar")
+        backup,=self.card.glob(".flujo-*")
+        config=self.env.read_text().splitlines()
+        for name,val in (("GXHILO",1),("FRENO",1),("Z2",0),("RES",100),("ESPADA","stick"),
+                         ("FLUJO",4),("REVERB",1),("LOTES",0),("PRESENTA",1)):
+            prefix="TUNA_SS_"+name+"="
+            self.assertEqual([row for row in config if row.startswith(prefix)],[prefix+str(val)])
+        self.invoke("flujo","normal")
+        self.assertNotIn('TUNA_SS_FLUJO',self.env.read_text())
+        self.invoke("flujo","restaurar","KNULLI",backup.name)
+        self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
+        self.assertEqual(self.env.read_bytes(),self.orig)
+
     def test_cs_installation(self):
         self.invoke("cs","enviar",success=False)
         self.assertEqual(self.env.read_bytes(),self.orig)

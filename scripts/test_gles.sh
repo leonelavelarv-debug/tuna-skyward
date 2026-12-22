@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Con Mesa en WSL/Linux: probar el shader real sobre píxeles de profundidad conocidos.
 set -euo pipefail
-export TUNA_SS_CS=0 TUNA_SS_COLA=0 TUNA_SS_MRT=0 TUNA_SS_FILA=0 TUNA_SS_FETCH=0 TUNA_SS_POSTFX=0 TUNA_SS_PRESENTA=0 TUNA_SS_POST=0 TUNA_SS_REGISTRO=0
+export TUNA_SS_FLUJO=0 TUNA_SS_CS=0 TUNA_SS_COLA=0 TUNA_SS_MRT=0 TUNA_SS_FILA=0 TUNA_SS_FETCH=0 TUNA_SS_POSTFX=0 TUNA_SS_PRESENTA=0 TUNA_SS_POST=0 TUNA_SS_REGISTRO=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WS="${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}"
 GX="${1:-$WS/runtime-skyward-soup01/tuna_gx}"
@@ -74,6 +74,12 @@ for fetch in 0 1; do
       TUNA_SS_MENU=3 TUNA_SS_LOTES=0 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 \
       TUNA_SS_FILA=1 EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
+
+# Paso 4 con el perfil estable, sin cambiar el entorno del resto de pruebas.
+TUNA_SS_FLUJO=4 TUNA_SS_PRESENTA=1 TUNA_SS_VBO=1 TUNA_SS_FILA=1 TUNA_SS_TILES=1 \
+  TUNA_SS_GXHILO=1 TUNA_SS_FRENO=1 TUNA_SS_RES=100 TUNA_SS_FETCH=1 TUNA_SS_LOTES=0 \
+  TUNA_SS_Z2=0 TUNA_SS_MENU=3 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 TUNA_DEBUG=0 \
+  EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 
 # Comparar los triángulos y el estado de los vértices con el camino original.
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
