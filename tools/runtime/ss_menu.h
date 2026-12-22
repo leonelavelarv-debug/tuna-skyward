@@ -175,6 +175,26 @@ inline const char* appendRecord(Key& key,const Prepared& p,const Item& d,const S
     return nullptr;
 }
 
+// Se consulta el cuadro ya preparado. La ruta global puede haber cambiado
+// mientras el cuadro estaba en cola. Las claves siempre usan palabras de
+// 32 bits, incluso al pasar de un formato a otro entre cuadros.
+template<class P>
+inline const u32* tileIndices(const P& p,const Item& d,u32 (&small)[36]) {
+    const size_t at=d.idxOffset,n=d.idxCount;
+    if (!n || n>36) return nullptr;
+    // El generador también puede producir el renderer anterior sin ssCompact.
+    if constexpr (requires { p.ssCompact; }) {
+        if (!p.ssCompact.empty()) {
+            const auto& src=p.ssCompact;
+            if (at>src.size() || n>src.size()-at) return nullptr;
+            for (size_t i=0;i<n;++i) small[i]=src[at+i];
+            return small;
+        }
+    }
+    if (at>p.indices.size() || n>p.indices.size()-at) return nullptr;
+    return p.indices.data()+at;
+}
+
 inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,bool first,GLenum front=0,
                                 bool* multi=nullptr) {
     if (!d.program || d.uid>=p.uids.size()) return "programa";
@@ -182,12 +202,12 @@ inline const char* batchFailure(Key& key,const Prepared& p,const Item& d,int x,b
     if ((d.copyPixFmt&7)!=0) return "formato";
     if (d.depthTest && d.depthFunc!=GL_ALWAYS) return "profundidad";
     if (d.flags&VF_TEXMTX) return "indice_matriz_tex";
-    if (d.idxOffset>p.indices.size() || d.idxCount>p.indices.size()-d.idxOffset ||
-        d.firstWord>=d.endWord || d.endWord>p.frame->verts.size()) return "rango";
+    u32 small[36];
+    const auto* idx=tileIndices(p,d,small);
+    if (!idx || !p.frame || d.firstWord>=d.endWord || d.endWord>p.frame->verts.size()) return "rango";
     const auto& uid=p.uids[d.uid];
     if (uid.logicOr8 || uid.cutaway || uid.numTexGens>8) return "shader";
     const auto stride=vtxWords(d.flags);
-    const auto* idx=p.indices.data()+d.idxOffset;
     const auto* verts=p.frame->verts.data()+d.firstWord;
     const size_t words=d.endWord-d.firstWord;
     if (words>1024) return "vertices";
@@ -577,8 +597,7 @@ struct Row {
         float left=0,right=0;
         bool project(const Prepared& p,const Item& d) {
             if (!p.frame || d.prim!=GL_TRIANGLES || !d.idxCount || d.idxCount>36 ||
-                d.idxCount%3 || d.idxOffset>p.indices.size() ||
-                d.idxCount>p.indices.size()-d.idxOffset || d.firstWord>=d.endWord ||
+                d.idxCount%3 || d.firstWord>=d.endWord ||
                 d.endWord>p.frame->verts.size() || d.uid>=p.uids.size() ||
                 p.uids[d.uid].cutaway || d.useVr) return false;
             // El origen puede incluir un desplazamiento fraccional de GX.
@@ -589,7 +608,9 @@ struct Row {
             if (vw<1) return false;
             const unsigned stride=vtxWords(d.flags);
             const auto* verts=p.frame->verts.data()+d.firstWord;
-            const auto* idx=p.indices.data()+d.idxOffset;
+            u32 small[36];
+            const auto* idx=tileIndices(p,d,small);
+            if (!idx) return false;
             for (unsigned i=0;i<d.idxCount;++i) {
                 const size_t ordinal=size_t(d.firstOrdinal)+idx[i];
                 if (idx[i]>=(d.endWord-d.firstWord)/stride || ordinal>=p.vtxRec.size()) return false;

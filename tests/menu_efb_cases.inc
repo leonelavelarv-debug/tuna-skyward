@@ -169,6 +169,28 @@ void main(){c=texture(tex,vec2(.5));})";
         return ss_menu::batchFailure(k,p,item,32,true,front);
     };
     assert(!reason(GL_CCW));
+    {
+        // La misma entrada debe tener la misma clave entre cuadros I32/I16.
+        ss_menu::Key wide,packed;
+        assert(!ss_menu::batchFailure(wide,p,item,32,true,GL_CCW));
+        const auto original=p.indices;
+        p.indices.clear();
+        p.ssCompact={65534,0,1,2,0,2,3};
+        item.idxOffset=1;
+        assert(!ss_menu::batchFailure(packed,p,item,32,true,GL_CCW));
+        assert(wide.same(packed));
+        item.idxOffset=2;
+        assert(!strcmp(reason(GL_CCW),"rango"));
+        item.idxOffset=~0u;
+        assert(!strcmp(reason(GL_CCW),"rango"));
+        item.idxOffset=1;
+        p.ssCompact.back()=65535;
+        assert(!strcmp(reason(GL_CCW),"indice"));
+        p.ssCompact.clear();
+        item.idxOffset=0;
+        assert(!strcmp(reason(GL_CCW),"rango"));
+        p.indices=original;
+    }
     assert(!strcmp(reason(GL_CW),"cull_oculta"));
     assert(!strcmp(reason(0),"cull"));
     item.cullFace=GL_FRONT;
@@ -261,13 +283,40 @@ void main(){c=texture(tex,vec2(.5));})";
             auto& rs=ss_menu::rowStats;
             rs={};
             im.ssMenu={};
+            const auto wide=p.indices;
+            auto useIndexWidth=[&](bool compact) {
+                glBindVertexArray(0);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,im.ibo);
+                p.ssSmall=compact;
+                if (compact) {
+                    p.ssCompact.assign(wide.begin(),wide.end());
+                    p.indices.clear();
+                    glBufferData(GL_ELEMENT_ARRAY_BUFFER,p.ssCompact.size()*2,p.ssCompact.data(),GL_STATIC_DRAW);
+                } else {
+                    p.indices=wide;
+                    p.ssCompact.clear();
+                    glBufferData(GL_ELEMENT_ARRAY_BUFFER,p.indices.size()*4,p.indices.data(),GL_STATIC_DRAW);
+                }
+            };
+            const bool compareI16=ss_flujo::requested()==5;
+            auto& flow=ss_flujo::trial;
+            if (compareI16) flow.init();
             for (unsigned round=0;round<3;++round) {
                 const bool active=ss_menu::rowMode()==1 || round==1;
                 assert(rs.active()==active);
                 for (unsigned pass=0;pass<2;++pass) {
                     unsigned char red=55+round;
                     if (!pass) upload(red);
+                    if (compareI16) {
+                        flow.w={};
+                        useIndexWidth(pass==1);
+                    }
                     run(0,red);
+                    if (compareI16) {
+                        assert(flow.w.frames==1 && flow.w.narrowFrames==pass);
+                        assert(flow.w.rowFrames==1 && flow.w.tileHits==pass*11);
+                        assert(flow.w.colorCalls>0 && flow.w.colorNs>0);
+                    }
                     assert(rs.groups==(active ? pass+1 : 0));
                     assert(rs.plan.rescued==rs.groups && rs.plan.mixed==rs.groups);
                     assert(rs.plan.bits==(active ? 0xc0u : 0u));
@@ -292,6 +341,11 @@ void main(){c=texture(tex,vec2(.5));})";
                 bool prev=rs.active();
                 for (unsigned i=0;i<120;++i) rs.finish();
                 assert(rs.active()==prev);
+            }
+            if (compareI16) {
+                useIndexWidth(false);
+                flow={};
+                puts("OK paso 4.1 con 11 aciertos al cambiar de I32 a I16 y una fila por cuadro");
             }
             // Una región sin borrado debe sobrevivir al resto de la fila.
             p.items[3].copy[9]&=~ss_copies::clear;
@@ -394,9 +448,23 @@ void main(){c=vec4(floor(gl_FragCoord.x/32.0)*17.0,mod(floor(gl_FragCoord.x),32.
             assert(plan()==24);
             glBindBuffer(GL_ARRAY_BUFFER,im.vbo);
             glBufferData(GL_ARRAY_BUFFER,frame->verts.size()*4,frame->verts.data(),GL_STATIC_DRAW);
-            for (unsigned pass=0;pass<2;++pass) {
+            // Las 12 columnas comparten viewport. Solo la geometría puede
+            // probar que no hay cruce. Comprobar también el IBO real de GLES.
+            useIndexWidth(true);
+            assert(plan()==24 && row.count==12);
+            p.ssCompact.back()=4;
+            assert(plan()==1);
+            p.ssCompact.back()=3;
+            d.idxOffset=1;
+            assert(plan()==1);
+            d.idxOffset=0;
+            p.rows[3]=-1.f/192.f;
+            assert(plan()==1);
+            p.rows[3]=0;
+            for (unsigned pass=0;pass<4;++pass) {
+                useIndexWidth(pass>=2);
                 rs={};
-                rs.alternate=pass!=0;
+                rs.alternate=pass%2!=0;
                 im.ssMenu={};
                 ++p.number;
                 im.execute(src,nullptr,nullptr,HudMode::Inline,r);
@@ -419,6 +487,8 @@ void main(){c=vec4(floor(gl_FragCoord.x/32.0)*17.0,mod(floor(gl_FragCoord.x),32.
                 }
                 assert(glGetError()==GL_NO_ERROR);
             }
+            useIndexWidth(false);
+            puts("OK EFB I16/I32 con 12 columnas, claves iguales, color y profundidad");
             glDeleteProgram(stripe);
             frame->verts=originalVerts;
             glBindBuffer(GL_ARRAY_BUFFER,im.vbo);

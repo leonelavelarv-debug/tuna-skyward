@@ -44,8 +44,9 @@ if [[ $action == iniciar || $action == compilar ]]; then
             { echo 'Falta la integración CS en la copia privada.' >&2; exit 1; }
     fi
     if [[ $profile == flujo ]]; then
-        grep -q 'ss_flujo::trial.init' "$gx/gl_renderer.cpp" && grep -q 'ss_flujo::trial.report' "$gx/host.cpp" ||
-            { echo 'Falta el paso 4 en la copia privada.' >&2; exit 1; }
+        grep -q 'ss_flujo::trial.init' "$gx/gl_renderer.cpp" && grep -q 'ss_flujo::trial.report' "$gx/host.cpp" &&
+            grep -q 'ssFlow.w.rowFrames' "$gx/gl_renderer.cpp" && grep -q 'tileIndices' "$gx/ss_menu.h" ||
+            { echo 'Falta el paso 4.1 en la copia privada.' >&2; exit 1; }
     fi
     bash scripts/compilar_aarch64.sh
     if [[ $action == compilar && $profile != flujo ]]; then exit 0; fi
@@ -82,7 +83,7 @@ if [[ $action == enviar || $action == compilar ]]; then
             { echo "El ejecutable no contiene CS. Se cancela el envío." >&2; exit 1; }
     fi
     if [[ $profile == flujo ]]; then
-        for label in '[ss-flujo-inicio]' '[ss-flujo]' '[ss-flujo-cola]' '[ss-flujo-gpu]' '[ss-gxhilo-inicio]' '[ss-freno]' '[ss-reverb]'; do
+        for label in '[ss-flujo-inicio]' '[ss-flujo]' '[ss-flujo-cola]' '[ss-flujo-gpu]' '[ss-flujo-efb]' '[ss-gxhilo-inicio]' '[ss-freno]' '[ss-reverb]'; do
             LC_ALL=C grep -aFq "$label" "$file" ||
                 { echo "Falta $label en el ejecutable. Se conserva la versión de la consola." >&2; exit 1; }
         done
@@ -140,7 +141,7 @@ TUNA_SS_RES=100
 TUNA_SS_GXHILO=1
 TUNA_SS_FRENO=1
 TUNA_SS_REVERB=1
-TUNA_SS_FLUJO=4
+TUNA_SS_FLUJO=5
 FLOW
     fi
 elif [ "$action" = normal ]; then
@@ -203,6 +204,6 @@ trap - EXIT
 sync
 echo "Listo. Abre el juego en Ports. Respaldo $dir"
 if [ "$profile" = cs ] && [ "$action" = enviar ]; then echo "CS=2 COLA=1 LOTES=0 MRT=0"; fi
-if [ "$profile" = flujo ] && [ "$action" = enviar ]; then echo "17 ajustes del perfil H700 y TUNA_SS_FLUJO=4"; fi
+if [ "$profile" = flujo ] && [ "$action" = enviar ]; then echo "17 ajustes del perfil H700 y TUNA_SS_FLUJO=5"; fi
 echo "Para deshacerlo usa la opcion restaurar con ese nombre de respaldo."
 ' < "$file"

@@ -126,11 +126,14 @@ exec sh -c "${script//\/userdata\/roms\/ports\/tunaskyward/$CARD}"
         self.invoke("flujo","enviar",success=False)
         self.assertEqual(self.env.read_bytes(),self.orig)
         self.bin.write_bytes(self.bin.read_bytes()+b" [ss-gxhilo-inicio] [ss-freno]")
+        self.invoke("flujo","enviar",success=False)
+        self.assertEqual(self.env.read_bytes(),self.orig)
+        self.bin.write_bytes(self.bin.read_bytes()+b" [ss-flujo-efb]")
         self.invoke("flujo","enviar")
         backup,=self.card.glob(".flujo-*")
         config=self.env.read_text().splitlines()
         for name,val in (("GXHILO",1),("FRENO",1),("Z2",0),("RES",100),("ESPADA","stick"),
-                         ("FLUJO",4),("REVERB",1),("LOTES",0),("PRESENTA",1)):
+                         ("FLUJO",5),("REVERB",1),("LOTES",0),("PRESENTA",1)):
             prefix="TUNA_SS_"+name+"="
             self.assertEqual([row for row in config if row.startswith(prefix)],[prefix+str(val)])
         self.invoke("flujo","normal")

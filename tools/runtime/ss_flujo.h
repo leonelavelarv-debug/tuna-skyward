@@ -40,7 +40,7 @@ inline bool equals(const char* k,const char* v) {
 }
 inline unsigned requested() {
     const char* p=std::getenv("TUNA_SS_FLUJO");
-    if (!p || *p<'1' || *p>'4' || p[1]) return 0;
+    if (!p || *p<'1' || *p>'5' || p[1]) return 0;
     if (!equals("TUNA_SS_PRESENTA","1") || !equals("TUNA_SS_VBO","1") ||
         !equals("TUNA_SS_FILA","1") || !equals("TUNA_SS_TILES","1") ||
         !equals("TUNA_SS_FETCH","1") || !equals("TUNA_SS_LOTES","0") ||
@@ -58,6 +58,8 @@ struct Window {
     uint64_t render=0, cpu=0, copy=0, thread=0, prepare=0, overlap=0, ready=0, fence=0;
     unsigned frames=0, eligible=0, targets=0, swapped=0, errors=0, samples=0;
     unsigned narrowFrames=0, probes=0, busy=0, completed=0, failed=0;
+    unsigned rowFrames=0, tileHits=0, colorCalls=0;
+    int64_t colorNs=0;
 };
 struct Trial {
     unsigned mode=0,step=0,budget=0;
@@ -66,6 +68,7 @@ struct Trial {
     Window w;
     unsigned route() const {
         constexpr unsigned seq[]={0,1,3,2,2,3,1,0};
+        if (mode==5) return step==1 || step==2 ? 3 : 0;
         return mode==4 ? seq[step] : mode;
     }
     void init() {
@@ -121,7 +124,11 @@ struct Trial {
                  w.overlap/sample,w.ready/sample,w.fence/sample);
         port_log("[ss-flujo-gpu] sondas=%u pendientes=%u terminadas=%u fallos=%u",
                  w.probes,w.busy,w.completed,w.failed);
-        if (mode==4 && w.eligible) step=(step+1)%8;
+        // Estas cifras corresponden al mismo intervalo que ss-presenta.
+        // ss-fila y ss-render se reinician por separado cada 120 cuadros.
+        port_log("[ss-flujo-efb] cuadros=%u con_fila=%u aciertos=%u color=%u color_ms=%.3f",
+                 w.frames,w.rowFrames,w.tileHits,w.colorCalls,w.colorNs/frame);
+        if ((mode==4 || mode==5) && w.eligible) step=(step+1)%(mode==5 ? 4 : 8);
         narrow.store(route()==3);
         w={};
     }

@@ -153,6 +153,13 @@ static void flowQueueCases() {
         t.w.eligible=1;
         t.report();
     }
+    t.mode=5;
+    for (unsigned route:{0,3,3,0,0,3,3,0}) {
+        assert(t.route()==route && ss_flujo::narrow.load()==(route==3));
+        t.w.eligible=1;
+        t.report();
+    }
+    assert(!t.step && !ss_flujo::narrow.load());
     t.mode=1;
     t.onWait(.005);
     assert(!g.open.load());

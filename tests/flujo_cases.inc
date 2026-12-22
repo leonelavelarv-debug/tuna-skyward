@@ -4,7 +4,18 @@ static void flowCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     if (!ss_flujo::requested()) return;
     auto& t=ss_flujo::trial;
     t.init();
-    assert(t.mode==4 && !ss_cs::requested());
+    assert((t.mode==4 || t.mode==5) && !ss_cs::requested());
+    if (t.mode==5) {
+        for (unsigned route:{0,3,3,0}) {
+            assert(t.route()==route && ss_flujo::narrow.load()==(route==3));
+            t.w.eligible=1;
+            t.report();
+        }
+        assert(t.step==0);
+        t={};
+        puts("OK flujo ABBA de índices directos");
+        return;
+    }
     auto& p=*im.cur;
     std::vector<uint32_t> data(640*528);
     uint32_t seed=789;

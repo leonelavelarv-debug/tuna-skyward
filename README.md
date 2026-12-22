@@ -317,11 +317,12 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
-### Paso 4 · Preparación y copias de posprocesado en H700
+### Paso 4.1 · Índices directos y copias EFB en H700
 
-La [guía del paso 4](docs/Flujo_H700.md) explica la comparación entre tu
-perfil habitual y tres cambios individuales. Con SOUP01 y la copia privada
-del paso 3 ya preparada, usa en WSL `bash scripts/flujo_h700.sh iniciar KNULLI`.
+La [guía del paso 4.1](docs/Flujo_H700.md) compara el perfil habitual con
+los índices directos de 16 bits y comprueba la agrupación de las copias EFB.
+Con SOUP01 y la copia local del paso 3 o 4 ya preparada, usa en WSL
+`bash scripts/flujo_h700.sh iniciar KNULLI`. El instalador fija `TUNA_SS_FLUJO=5`.
 Después de salir del juego, ejecuta `bash scripts/flujo_h700.sh medir KNULLI`.
 El script verifica que el nuevo binario conserve GXHILO, FRENO y reverberación.
 

@@ -29,6 +29,21 @@ def session(count=3, gain=6):
 
 
 class Analysis(unittest.TestCase):
+    def test_direct(self):
+        rows=list(direct_session())
+        self.assertIn('Superan el criterio numérico Índices directos.',analysis.report(rows))
+        self.assertIn('3 ciclos comparables',analysis.report(rows))
+        self.assertIn('40 segundos',analysis.report(rows))
+        self.assertIn('Quedan por medir 1',analysis.report(direct_session(2)))
+        self.assertIn('Mantener el control',analysis.report(direct_session(gain=3)))
+        for key,change in [('con_fila=106','con_fila=23'),('aciertos=954','aciertos=198'),
+                           ('color=2226','color=3006'),('cuadros=106 con_fila','cuadros=34 con_fila'),
+                           ('i16_directos=106','i16_directos=1'),('ruta=3','ruta=2'),
+                           ('ss-flujo-efb','ignorar'),('modo=5 paso','modo=4 paso'),
+                           ('con_fila=100','con_fila=0'),('paso=3','paso=0')]:
+            self.assertNotIn('Superan',analysis.report(line.replace(key,change) for line in rows),key)
+        self.assertIn('3 ciclos comparables',analysis.report(list(session())+rows))
+
     def test_balanced(self):
         results=analysis.report(session())
         self.assertIn('Superan el criterio numérico Adelanto, Rotación, Índices directos', results)
@@ -64,6 +79,23 @@ class Analysis(unittest.TestCase):
         self.assertIn('No se observó ningún adelanto',out)
         self.assertIn('Superan el criterio numérico Rotación.',out)
 
+def direct_session(count=3,gain=6):
+    for line in session(0):
+        yield line.replace('modo=4','modo=5')
+    for _ in range(count):
+        for step,route in enumerate(analysis.DIRECT):
+            n=100+(gain if route else 0)
+            yield (f'[ss-presenta] modo=1 ruta=1 vsync=1 segundos=10 nuevas={n} repetidas=0 '
+                   'negras=0 espera_ms=200 intervalos=99 p95_ms=103')
+            yield (f'[ss-flujo] modo=5 paso={step} ruta={route} cuadros={n} grabados={n} aptos={n} '
+                   f'copias={3*n} rotadas=0 i16_directos={n if route else 0} fallos=0 '
+                   'render_ms=80 cpu_ms=42 copias_ms=24 cpu_copias_ms=3')
+            yield ('[ss-flujo-cola] muestras=%d consultas=0 permisos=0 preparar_ms=29 solape_ms=24 '
+                   'listo_ms=5 valla_ms=0.01'%n)
+            yield '[ss-flujo-gpu] sondas=4 pendientes=4 terminadas=0 fallos=0'
+            yield f'[ss-flujo-efb] cuadros={n} con_fila={n} aciertos={9*n} color={21*n} color_ms=48'
+            yield f'[ss-vbo] modo=1 ruta=1 cuadros={n} lotes=440 indices=310000'
+
 class Update(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -72,6 +104,7 @@ class Update(unittest.TestCase):
         self.d=self.ws/'runtime-skyward-soup01'/'tuna_gx'/'src'
         self.d.mkdir(parents=True)
         (self.d/'ss_cs.h').write_text('// CS')
+        (self.d/'ss_menu.h').write_bytes(Path(edit.__file__).with_name('ss_menu.h').read_bytes())
         self.sources={}
         for name,changes in edit.EDITS.items():
             original='// Local GXHILO y FRENO\n'+'\n'.join(old for old,new in changes)+'\n'
@@ -94,6 +127,32 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError): edit.update(self.ws)
         self.assertEqual(self.sources['gl_renderer.cpp'],(self.d/'gl_renderer.cpp').read_bytes())
         self.assertFalse((self.d/'ss_flujo.h').exists())
+
+    def test_private_header(self):
+        for header in ('ss_menu.h','ss_flujo.h'):
+            with self.subTest(header):
+                path=self.d/header
+                old=path.read_bytes() if path.exists() else None
+                path.write_bytes(b'// private differences')
+                with self.assertRaises(ValueError): edit.update(self.ws)
+                self.assertEqual(path.read_bytes(),b'// private differences')
+                self.assertEqual(self.sources['gl_renderer.cpp'],(self.d/'gl_renderer.cpp').read_bytes())
+                if old is None: path.unlink()
+                else: path.write_bytes(old)
+
+    def test_upgrade_in_place(self):
+        edit.update(self.ws)
+        file=self.d/'gl_renderer.cpp'
+        new=file.read_text()
+        old=new
+        for anchor,extra in edit.EFB_EDITS:
+            old=old.replace(extra,anchor)
+        self.assertNotEqual(old,new)
+        file.write_bytes(old.replace('\n','\r\n').encode())
+        edit.update(self.ws)
+        self.assertEqual(file.read_text(),new)
+        edit.update(self.ws)
+        self.assertEqual(len(list(self.ws.glob('respaldo-flujo-*'))),2)
 
     def test_rollback(self):
         original=edit.os.replace

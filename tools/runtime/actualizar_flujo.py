@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Paso 4 sobre la copia de GX de SOUP01 ya preparada. No regenera el runtime."""
+"""Paso 4.1 sobre los pasos 3 o 4 de SOUP01. No regenera el runtime."""
+import hashlib
 import os
 import sys
 import tempfile
@@ -142,6 +143,25 @@ COUNTS={
     "this->cur->indices.size()": ("this->cur->ssCount()",7)
 }
 
+# Anclas de la versión 4.0. Tomar los deltas antes de que se reinicien los
+# contadores de bloques de 120. El muestreo no fuerza sincronización de GL.
+EFB_EDITS=(
+    ('    const auto ssBefore=ssFlow.w.targets;', '''    const auto ssBefore=ssFlow.w.targets;
+    const auto ssTileHitsBefore=ssMenu.extra.hits;
+    const auto ssColorsBefore=ss_render::profile.calls[ss_render::Color];
+    const auto ssColorNsBefore=ss_render::profile.ns[ss_render::Color];'''),
+    ('        ssFlow.w.narrowFrames+=!this->cur->ssCompact.empty();',
+     '''        ssFlow.w.narrowFrames+=!this->cur->ssCompact.empty();
+        ssFlow.w.rowFrames+=ss_menu::rowStats.groups>ssFirstGroup;
+        ssFlow.w.tileHits+=ssMenu.extra.hits-ssTileHitsBefore;
+        ssFlow.w.colorCalls+=ss_render::profile.calls[ss_render::Color]-ssColorsBefore;
+        ssFlow.w.colorNs+=ss_render::profile.ns[ss_render::Color]-ssColorNsBefore;'''),
+)
+PREVIOUS={
+    'ss_menu.h':'031300986cd02501218377681337921322dff00d1ac59a4cd3a7de68784b6648',
+    'ss_flujo.h':'0c6c197da90a4187e6f6d16d2505a0b839de7ff94d8ce4e2ed4bc5713a28273f',
+}
+
 def patch(files):
     """Exige una coincidencia única por cambio, incluso en fuentes locales."""
     out=files.copy()
@@ -154,13 +174,23 @@ def patch(files):
                     raise ValueError('La disposición del búfer de índices difiere de la del paso 3.')
                 if not installed: src=src.replace(old,new)
         if installed:
-            if not all(src.count(new)==1 for _,new in edits):
+            original=src
+            if name=='gl_renderer.cpp':
+                for anchor,extra in EFB_EDITS:
+                    original=original.replace(extra,anchor)
+            if not all(original.count(new)==1 for _,new in edits):
                 raise ValueError(f"Integración parcial de flujo en {name}")
-            continue
-        for old,new in edits:
-            if src.count(old)!=1:
-                raise ValueError(f"No se reconoció {name} en {old.strip()[:72]}")
-            src=src.replace(old,new)
+        else:
+            for old,new in edits:
+                if src.count(old)!=1:
+                    raise ValueError(f"No se reconoció {name} en {old.strip()[:72]}")
+                src=src.replace(old,new)
+        if name=='gl_renderer.cpp':
+            for old,new in EFB_EDITS:
+                if src.count(old)!=1:
+                    raise ValueError('No se reconocieron los contadores EFB del paso 4.')
+                if new not in src:
+                    src=src.replace(old,new)
         out[name]=src
     return out
 
@@ -168,21 +198,27 @@ def update(workspace):
     ws=Path(workspace).resolve(strict=True)
     root=ws/'runtime-skyward-soup01'
     dst=root/'tuna_gx'/'src'
-    if not (dst/'ss_cs.h').is_file() or dst.resolve()!=dst or any((dst/n).is_symlink() for n in [*EDITS,'ss_flujo.h']):
+    if not (dst/'ss_cs.h').is_file() or dst.resolve()!=dst or any((dst/n).is_symlink() for n in [*EDITS,*PREVIOUS]):
         raise ValueError('Se requiere la copia local del paso 3 en runtime-skyward-soup01/tuna_gx/src.')
     before={name:(dst/name).read_bytes() for name in EDITS}
     changed=patch({n:src.decode().replace('\r\n','\n') for n,src in before.items()})
     result={n:(s.replace('\n','\r\n') if b'\r\n' in before[n] else s).encode() for n,s in changed.items()}
-    new='ss_flujo.h'
-    result[new]=Path(__file__).with_name(new).read_bytes()
-    if (dst/new).exists():
-        before[new]=(dst/new).read_bytes()
-        if result[new].replace(b'\r\n',b'\n')!=before[new].replace(b'\r\n',b'\n'):
-            raise ValueError('La cabecera privada de flujo es distinta. Se conserva sin cambios.')
-        result[new]=before[new]
+    for name,expected in PREVIOUS.items():
+        header=Path(__file__).with_name(name).read_bytes().replace(b'\r\n',b'\n')
+        if not (dst/name).exists() and name=='ss_flujo.h':
+            result[name]=header
+            continue
+        before[name]=(dst/name).read_bytes()
+        old=before[name].replace(b'\r\n',b'\n')
+        if old==header:
+            result[name]=before[name]
+        elif hashlib.sha256(old).hexdigest()==expected:
+            result[name]=header.replace(b'\n',b'\r\n') if b'\r\n' in before[name] else header
+        else:
+            raise ValueError(f'La cabecera local {name} ha cambiado. Se conserva sin cambios.')
     todo=[n for n in result if before.get(n)!=result[n]]
     if not todo:
-        print('Paso 4 ya aplicado. No se toca el runtime.')
+        print('Paso 4.1 ya aplicado. No se toca el runtime.')
         return
     saved=Path(tempfile.mkdtemp(prefix='respaldo-flujo-',dir=ws))
     print('Respaldo local',saved)
