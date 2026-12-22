@@ -1,5 +1,6 @@
 #pragma once
 #include "ss_cs.h"
+#include "ss_sincronia.h"
 #include <atomic>
 #include <utility>
 
@@ -40,7 +41,9 @@ inline bool equals(const char* k,const char* v) {
 }
 inline unsigned requested() {
     const char* p=std::getenv("TUNA_SS_FLUJO");
-    if (!p || *p<'1' || *p>'5' || p[1]) return 0;
+    if (!p || *p<'1' || *p>'7' || p[1]) return 0;
+    if (*p>='6' && (equals("TUNA_UPLOAD_WORKER","0") || equals("TUNA_CUT_AT_COPY","0") ||
+                     !equals("TUNA_SS_MENU","3"))) return 0;
     if (!equals("TUNA_SS_PRESENTA","1") || !equals("TUNA_SS_VBO","1") ||
         !equals("TUNA_SS_FILA","1") || !equals("TUNA_SS_TILES","1") ||
         !equals("TUNA_SS_FETCH","1") || !equals("TUNA_SS_LOTES","0") ||
@@ -66,8 +69,11 @@ struct Trial {
     bool heavy=false;
     int64_t start=0,end=0;
     Window w;
+    bool syncTrial() const { return mode==6 || mode==7; }
     unsigned route() const {
         constexpr unsigned seq[]={0,1,3,2,2,3,1,0};
+        if (mode==7) return 6;
+        if (mode==6) return step==1 || step==2 ? 6 : 0;
         if (mode==5) return step==1 || step==2 ? 3 : 0;
         return mode==4 ? seq[step] : mode;
     }
@@ -75,6 +81,8 @@ struct Trial {
         *this={};
         gate.close();
         mode=requested();
+        ss_sinc::stats={};
+        ss_sinc::enabled.store(route()==6);
         narrow.store(route()==3);
         if (std::getenv("TUNA_SS_FLUJO"))
             port_log("[ss-flujo-inicio] modo=%u",mode);
@@ -128,7 +136,9 @@ struct Trial {
         // ss-fila y ss-render se reinician por separado cada 120 cuadros.
         port_log("[ss-flujo-efb] cuadros=%u con_fila=%u aciertos=%u color=%u color_ms=%.3f",
                  w.frames,w.rowFrames,w.tileHits,w.colorCalls,w.colorNs/frame);
-        if ((mode==4 || mode==5) && w.eligible) step=(step+1)%(mode==5 ? 4 : 8);
+        if (syncTrial()) ss_sinc::stats.report(route());
+        if ((mode==4 || mode==5 || mode==6) && w.eligible) step=(step+1)%(mode==4 ? 8 : 4);
+        ss_sinc::enabled.store(route()==6);
         narrow.store(route()==3);
         w={};
     }

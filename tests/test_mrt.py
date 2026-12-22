@@ -142,6 +142,29 @@ exec sh -c "${script//\/userdata\/roms\/ports\/tunaskyward/$CARD}"
         self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
         self.assertEqual(self.env.read_bytes(),self.orig)
 
+    def test_sinc(self):
+        old=self.orig+b"TUNA_SS_FLUJO=5\nTUNA_UPLOAD_WORKER=0\nTUNA_SYNC=0\nTUNA_CUT_AT_COPY=0\n"
+        self.env.write_bytes(old)
+        self.bin.write_bytes(self.bin.read_bytes()+b" [ss-flujo-inicio] [ss-flujo] [ss-flujo-cola] [ss-flujo-gpu]"
+                             b" [ss-flujo-efb] [ss-reverb] [ss-gxhilo-inicio] [ss-freno]")
+        for label in (b" [ss-sinc]",b" [ss-sinc-152]"):
+            self.invoke("sinc","enviar",success=False)
+            self.assertEqual(self.env.read_bytes(),old)
+            self.bin.write_bytes(self.bin.read_bytes()+label)
+        self.invoke("sinc","enviar")
+        backup,=self.card.glob(".flujo-*")
+        actual=self.env.read_text().splitlines()
+        self.assertEqual([s for s in actual if s.startswith("TUNA_SS_FLUJO=")],["TUNA_SS_FLUJO=6"])
+        for k in ("GXHILO=1","FRENO=1","RES=100","REVERB=1","ESPADA=stick"):
+            self.assertIn("TUNA_SS_"+k,actual)
+        for k in ("TUNA_UPLOAD_WORKER=0","TUNA_SYNC=0","TUNA_CUT_AT_COPY=0"):
+            self.assertNotIn(k,actual)
+        self.invoke("sinc","normal")
+        self.assertNotIn("TUNA_SS_FLUJO",self.env.read_text())
+        self.invoke("sinc","restaurar","KNULLI",backup.name)
+        self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
+        self.assertEqual(self.env.read_bytes(),old)
+
     def test_cs_installation(self):
         self.invoke("cs","enviar",success=False)
         self.assertEqual(self.env.read_bytes(),self.orig)

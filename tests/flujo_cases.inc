@@ -4,7 +4,7 @@ static void flowCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     if (!ss_flujo::requested()) return;
     auto& t=ss_flujo::trial;
     t.init();
-    assert((t.mode==4 || t.mode==5) && !ss_cs::requested());
+    assert((t.mode==4 || t.mode==5 || t.syncTrial()) && !ss_cs::requested());
     if (t.mode==5) {
         for (unsigned route:{0,3,3,0}) {
             assert(t.route()==route && ss_flujo::narrow.load()==(route==3));
@@ -71,6 +71,26 @@ static void flowCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
         return pixels;
     };
     size_t checked=0;
+    if (t.syncTrial()) {
+        for (auto& x:data) x=(seed=1664525*seed+1013904223);
+        for (unsigned step=0;step<4;++step) {
+            assert(t.step==(t.mode==6?step:0));
+            assert(t.route()==((t.mode==7 || step==1 || step==2)?6u:0u));
+            assert(ss_sinc::enabled.load()==(t.route()==6));
+            assert(!ss_flujo::narrow.load());
+            auto before=run(a,t.step);
+            assert(before==run(a,t.step));
+            run(b,t.step);
+            run(c,t.step);
+            assert(ss_sinc::stats.probes==2 && !t.w.swapped && !t.w.errors);
+            t.report(4);
+        }
+        assert(t.step==0);
+        ss_sinc::enabled=false;
+        t={};
+        puts("OK sincronía, 152x85, formato, tiempos y secuencia");
+        return;
+    }
     for (unsigned pass=0;pass<11;++pass) {
         for (auto& x:data) x=(seed=1664525*seed+1013904223);
         for (auto it:{a,b,c}) {

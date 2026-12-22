@@ -5,6 +5,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 profile=mrt
 if [[ ${1:-} == cs || ${1:-} == flujo ]]; then profile=$1; shift; fi
+flow_mode=5
+if [[ ${1:-} == sinc ]]; then profile=flujo; flow_mode=6; shift; fi
 action=${1:-iniciar}
 ip=${2:-KNULLI}
 export WS=${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}
@@ -31,7 +33,9 @@ if [[ $action == iniciar || $action == compilar ]]; then
         { echo 'Enciende Docker Desktop con integración WSL.' >&2; exit 1; }
     export JUEGO=SOUP01 TUNA_LIMPIAR=0
     if [[ $profile == flujo ]]; then
-        python3 tools/runtime/actualizar_flujo.py "$WS"
+        options=()
+        if [[ $flow_mode == 6 ]]; then options+=(--sincronia); fi
+        python3 tools/runtime/actualizar_flujo.py "$WS" "${options[@]}"
     else
         python3 tools/runtime/actualizar_mrt.py "$WS"
     fi
@@ -47,6 +51,11 @@ if [[ $action == iniciar || $action == compilar ]]; then
         grep -q 'ss_flujo::trial.init' "$gx/gl_renderer.cpp" && grep -q 'ss_flujo::trial.report' "$gx/host.cpp" &&
             grep -q 'ssFlow.w.rowFrames' "$gx/gl_renderer.cpp" && grep -q 'tileIndices' "$gx/ss_menu.h" ||
             { echo 'Falta el paso 4.1 en la copia privada.' >&2; exit 1; }
+    fi
+    if [[ $flow_mode == 6 ]]; then
+        grep -Fq 'ssAdvance.checkpoint' "$gx/gx_recorder.cpp" &&
+            grep -Fq 'workerBuilder.ssStart' "$gx/gl_renderer.cpp" ||
+            { echo 'Falta la preparación del paso 5 en la copia privada.' >&2; exit 1; }
     fi
     bash scripts/compilar_aarch64.sh
     if [[ $action == compilar && $profile != flujo ]]; then exit 0; fi
@@ -64,7 +73,11 @@ if [[ $action == medir ]]; then
     connect_console 'cat /userdata/roms/ports/tunaskyward/launcher.log' > "$log"
     echo "Registro local guardado en $log"
     if [[ $profile == flujo ]]; then
-        python3 tools/analizar_flujo.py "$log"
+        if [[ $flow_mode == 6 ]]; then
+            python3 tools/analizar_flujo.py "$log" --sincronia
+        else
+            python3 tools/analizar_flujo.py "$log"
+        fi
     elif [[ $profile == cs ]]; then
         python3 tools/analizar_mrt.py "$log" --cs
     else
@@ -87,12 +100,16 @@ if [[ $action == enviar || $action == compilar ]]; then
             LC_ALL=C grep -aFq "$label" "$file" ||
                 { echo "Falta $label en el ejecutable. Se conserva la versión de la consola." >&2; exit 1; }
         done
+        if [[ $flow_mode == 6 ]]; then
+            LC_ALL=C grep -aFq '[ss-sinc]' "$file" && LC_ALL=C grep -aFq '[ss-sinc-152]' "$file" ||
+                { echo "Falta el paso 5 en el ejecutable. Se conserva la versión de la consola." >&2; exit 1; }
+        fi
         if [[ $action == compilar ]]; then echo "Flujo verificado en $file"; exit 0; fi
     fi
     hash=$(sha256sum "$file" | cut -d' ' -f1)
 fi
 # Solo se insertan valores restringidos por las comprobaciones anteriores.
-connect_console "action=$action; profile=$profile; hash=$hash; saved=${3:-none};" '
+connect_console "action=$action; profile=$profile; flow_mode=$flow_mode; hash=$hash; saved=${3:-none};" '
 set -eu
 cd /userdata/roms/ports/tunaskyward
 [ -s tunaskyward ] && [ -f env.txt ] && [ "$(head -c6 data/sys/boot.bin)" = SOUP01 ] ||
@@ -122,6 +139,10 @@ elif [ "$profile" = flujo ]; then
         cat > "$dir/nuevo"
         echo "$hash  $dir/nuevo" | sha256sum -c -
         sed -E "/^TUNA_(PROFILE|SYNC_LAG|SS_(LOTES|MENU|TILES|POST|FILA|PRESENTA|POSTFX|REGISTRO|Z2|FETCH|VBO|REGION|PACK24|RES|GXHILO|FRENO|REVERB|GPUTIEMPO|DLCONFIA|MRT|CS|COLA|XFB|FLUJO))=/d" env.txt > "$dir/config"
+        if [ "$flow_mode" = 6 ]; then
+            sed -E "/^TUNA_(UPLOAD_WORKER|CUT_AT_COPY|SYNC)=0[[:space:]]*$/d" "$dir/config" > "$dir/perfil"
+            mv "$dir/perfil" "$dir/config"
+        fi
         if [ -s "$dir/config" ]; then printf "\n" >> "$dir/config"; fi
         cat >> "$dir/config" <<FLOW
 TUNA_SS_LOTES=0
@@ -141,7 +162,7 @@ TUNA_SS_RES=100
 TUNA_SS_GXHILO=1
 TUNA_SS_FRENO=1
 TUNA_SS_REVERB=1
-TUNA_SS_FLUJO=5
+TUNA_SS_FLUJO=$flow_mode
 FLOW
     fi
 elif [ "$action" = normal ]; then
@@ -204,6 +225,6 @@ trap - EXIT
 sync
 echo "Listo. Abre el juego en Ports. Respaldo $dir"
 if [ "$profile" = cs ] && [ "$action" = enviar ]; then echo "CS=2 COLA=1 LOTES=0 MRT=0"; fi
-if [ "$profile" = flujo ] && [ "$action" = enviar ]; then echo "17 ajustes del perfil H700 y TUNA_SS_FLUJO=5"; fi
+if [ "$profile" = flujo ] && [ "$action" = enviar ]; then echo "17 ajustes del perfil H700 y TUNA_SS_FLUJO=$flow_mode"; fi
 echo "Para deshacerlo usa la opcion restaurar con ese nombre de respaldo."
 ' < "$file"

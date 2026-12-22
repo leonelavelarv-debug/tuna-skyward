@@ -113,6 +113,24 @@ class Update(unittest.TestCase):
             self.sources[name]=original.replace('\n','\r\n').encode()
             (self.d/name).write_bytes(self.sources[name])
 
+    def test_sync_unrecognized(self):
+        edit.update(self.ws)
+        rec=self.d/'gx_recorder.cpp'
+        rec.write_bytes(b'// variante local desconocida')
+        before={p.name:p.read_bytes() for p in self.d.iterdir()}
+        with self.assertRaises(ValueError): edit.update(self.ws,paso5=True)
+        self.assertEqual(before,{p.name:p.read_bytes() for p in self.d.iterdir()})
+
+    def test_sync_partial(self):
+        sources={name:'\n'.join(old for old,_ in changes) for name,changes in edit.sincronia.EDITS.items()}
+        patched=edit.sincronia.patch(sources)
+        self.assertEqual(patched,edit.sincronia.patch(patched))
+        for name,changes in edit.sincronia.EDITS.items():
+            changed=patched.copy()
+            old,new=changes[-1]
+            changed[name]=changed[name].replace(new,old)
+            with self.assertRaises(ValueError): edit.sincronia.patch(changed)
+
     def test_reapply(self):
         edit.update(self.ws)
         edit.update(self.ws)
@@ -163,3 +181,70 @@ class Update(unittest.TestCase):
             edit.update(self.ws)
         for name,data in self.sources.items():
             self.assertEqual(data,(self.d/name).read_bytes())
+
+
+def sync_session(count=3,gain=6):
+    import re
+    for line in direct_session(count,gain):
+        if line.startswith('[ss-flujo]'):
+            active='ruta=3 ' in line
+            line=re.sub(r'i16_directos=\d+', 'i16_directos=0',line).replace('ruta=3','ruta=6')
+        if line.startswith('[ss-flujo-cola]') and active:
+            line=line.replace('preparar_ms=29 solape_ms=24','preparar_ms=19 solape_ms=10')
+        yield line.replace('modo=5','modo=6')
+        if not line.startswith('[ss-flujo-efb]'): continue
+        n=100+(gain if active else 0)
+        yield (f'[ss-sinc] ruta={6 if active else 0} cuadros={n} intentos={91 if active else 0} '
+               f'usados={85 if active else 0} invalidos=0 tarde=28 cmd_KiB={64 if active else 0} '
+               f'copia_ms={0.22 if active else 0} previo_ms={11 if active else 0} '
+               f'antes_ms={10 if active else 0} cola_ms=0.8 pedido_listo_ms={20 if active else 30} tarde_ms=2')
+        yield (f'[ss-sinc-152] muestras={n} fbo_ms=1.2 invalidar_ms=2.4 estado_ms=3.45 '
+               'uniformes_ms=0.02 texturas_ms=1.5 dibujo_ms=0.23')
+
+
+class SyncAnalysis(unittest.TestCase):
+    def test_valid(self):
+        out=analysis.report(sync_session(),require_sync=True)
+        self.assertIn('Superan el criterio numérico Preparación anticipada.',out)
+        self.assertIn('3 ciclos comparables',out)
+        self.assertIn('40 segundos',out)
+        self.assertIn('Mayor tiempo en estado',out)
+        self.assertIn('636 muestras',out)
+        self.assertIn('80.2%',out)
+        self.assertIn('Quedan por medir 1',analysis.report(sync_session(count=2)))
+        self.assertIn('Mantener el control',analysis.report(sync_session(gain=3)))
+        self.assertIn('Exploratorio',analysis.report(s.replace('espera_ms=200','espera_ms=1000')
+                                                    for s in sync_session()))
+
+    def test_invalid(self):
+        rows=list(sync_session())
+        for key,change in [('usados=85','usados=25'),('usados=85','usados=92'),
+                           ('intentos=0 usados=0','intentos=26 usados=25'),
+                           ('intentos=91','intentos=190'),('invalidos=0','invalidos=1'),
+                           ('cmd_KiB=64','cmd_KiB=1200'),('antes_ms=10','antes_ms=15'),
+                           ('antes_ms=10','antes_ms=0'),('ss-sinc-152','ignorar'),
+                           ('[ss-sinc] ruta=6','[ss-sinc] ruta=3'),('ss-sinc]','ninguno]'),
+                           ('estado_ms=3.45','estado_ms=?'),('con_fila=106','con_fila=69'),
+                           ('i16_directos=0','i16_directos=1'),('pedido_listo_ms=20','pedido_listo_ms=30'),
+                           ('cola_ms=0.8','cola_ms=40'),('fallos=0','fallos=1'),
+                           ('cuadros=106 lotes=440','cuadros=106 lotes=550')]:
+            self.assertNotIn('Superan',analysis.report(line.replace(key,change) for line in rows),key)
+        self.assertIn('Sin muestras',analysis.report(
+            line.split('muestras=')[0]+'muestras=0 fbo_ms=0 invalidar_ms=0 estado_ms=0 uniformes_ms=0 texturas_ms=0 dibujo_ms=0'
+            if 'ss-sinc-152' in line else line for line in rows))
+
+    def test_last_run_only(self):
+        self.assertIn('Falta [ss-flujo-inicio] modo=6',
+                      analysis.report(list(sync_session())+list(direct_session()),require_sync=True))
+        self.assertIn('3 ciclos comparables',analysis.report(list(direct_session())+list(sync_session())))
+        self.assertNotIn('Superan',analysis.report(list(sync_session())[:-2]))
+        self.assertNotIn('Superan',analysis.report(s.replace('modo=6','modo=7') for s in sync_session()))
+
+    def test_weighted(self):
+        rows,_=analysis.parse(sync_session(1))
+        rows[0]['sinc-152'].update(muestras=1,fbo_ms=2)
+        rows[1]['sinc-152'].update(muestras=3,fbo_ms=4)
+        out=analysis.summary(rows[:2])
+        self.assertEqual(out['fbo_ms'],3.5)
+        self.assertAlmostEqual(out['used'],85/206)
+        self.assertAlmostEqual(out['antes_ms'],1060/206)

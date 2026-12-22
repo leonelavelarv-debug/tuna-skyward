@@ -317,6 +317,15 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
+### Paso 5 · Preparación anticipada de GX en H700
+
+La [guía del paso 5](docs/Sincronia_H700.md) explica cómo medir el tiempo de
+espera entre GX y el render y las llamadas de la copia EFB de 152 × 85.
+Con el juego cerrado y la copia del paso 4.1, ejecuta desde WSL
+`bash scripts/sincronia_h700.sh iniciar KNULLI`. El perfil de 17 ajustes
+se prueba con `TUNA_SS_FLUJO=6`. Tras jugar, usa
+`bash scripts/sincronia_h700.sh medir KNULLI` para comparar las dos rutas.
+
 ### Paso 4.1 · Índices directos y copias EFB en H700
 
 La [guía del paso 4.1](docs/Flujo_H700.md) compara el perfil habitual con

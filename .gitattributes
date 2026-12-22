@@ -4,3 +4,5 @@ scripts/cs_h700.sh text eol=lf
 scripts/flujo_h700.sh text eol=lf
 scripts/compilar_aarch64.sh text eol=lf
 tools/runtime/ss_flujo.h text eol=lf
+scripts/sincronia_h700.sh text eol=lf
+tools/runtime/ss_sincronia.h text eol=lf
