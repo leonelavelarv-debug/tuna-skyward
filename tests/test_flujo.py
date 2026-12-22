@@ -248,3 +248,77 @@ class SyncAnalysis(unittest.TestCase):
         self.assertEqual(out['fbo_ms'],3.5)
         self.assertAlmostEqual(out['used'],85/206)
         self.assertAlmostEqual(out['antes_ms'],1060/206)
+
+
+def efb_session(count=3,gain=3,paired=True):
+    for line in session(0):
+        yield line.replace('modo=4','modo=8')
+    yield f'[ss-directo-inicio] api=ARM imagenes=8 prueba=1 par={int(paired)}'
+    for _ in range(count):
+        for step,route in enumerate(analysis.EFB):
+            n=50+(gain if route else 0)
+            yield (f'[ss-presenta] modo=1 ruta=1 vsync=1 segundos=5.01 nuevas={n} repetidas=0 '
+                   'negras=0 espera_ms=200 intervalos=49 p95_ms=103')
+            yield (f'[ss-flujo] modo=8 paso={step} ruta={route} cuadros={n} grabados={n} aptos={n} '
+                   f'copias={3*n} rotadas=0 i16_directos=0 fallos=0 render_ms={76 if route else 81} '
+                   f'cpu_ms=41 copias_ms={17 if route else 24} cpu_copias_ms=3')
+            yield (f'[ss-flujo-cola] muestras={n} consultas=0 permisos=0 preparar_ms=29 solape_ms=24 '
+                   'listo_ms=5 valla_ms=0.01')
+            yield '[ss-flujo-gpu] sondas=2 pendientes=2 terminadas=0 fallos=0'
+            yield f'[ss-flujo-efb] cuadros={n} con_fila={n} aciertos={8*n} color={22*n} color_ms=43'
+            yield (f'[ss-directo] ruta={route} cuadros={n} candidatas={3*n} directas={3*n if route else 0} '
+                   f'pares={13 if route and paired else 0} frias=0')
+            yield f'[ss-vbo] modo=1 ruta=1 cuadros={n} lotes=440 indices=310000'
+
+
+class DirectEfb(unittest.TestCase):
+    def test_full(self):
+        out=analysis.report(efb_session(),require_direct=True)
+        self.assertIn('Superan el criterio numérico EFB directo.',out)
+        self.assertIn('3 ciclos comparables',out)
+        self.assertIn('20 segundos',out)
+        self.assertIn('954/954 directas',out)
+        self.assertIn('78 parejas',out)
+        self.assertIn('Quedan por medir 1',analysis.report(efb_session(2)))
+        self.assertIn('Mantener el control',analysis.report(efb_session(gain=2)))
+        self.assertIn('Solo se validó una salida',analysis.report(efb_session(paired=False)))
+        self.assertIn('Falta [ss-flujo-inicio] modo=8',analysis.report(sync_session(),require_direct=True))
+        self.assertNotIn('Superan',analysis.report(list(efb_session())+['== Tuna Skyward']))
+
+    def test_guards(self):
+        rows=list(efb_session())
+        for old,new in (('[ss-directo-inicio]','[otro]'), ('imagenes=8 prueba=1','imagenes=8 prueba=0'),
+                        ('par=1','par=0'),('api=ARM imagenes','api=ninguna imagenes'),
+                        ('directas=159','directas=0'),('directas=0','directas=100'),
+                        ('directas=159','directas=119'),('directas=159','directas=160'),
+                        ('pares=13','pares=80'),('frias=0','frias=60'),('candidatas=159','candidatas=158'),
+                        ('ruta=8 cuadros=53 candidatas','ruta=0 cuadros=53 candidatas'),
+                        ('ss-directo]','otro]'),('negras=0','negras=1'),('segundos=5.01','segundos=10'),
+                        ('i16_directos=0','i16_directos=1'), ('cuadros=53 lotes=440','cuadros=53 lotes=479'),
+                        ('fallos=0','fallos=1'),('aciertos=424','aciertos=40'),('con_fila=53','con_fila=12')):
+            self.assertNotIn('Superan',analysis.report(s.replace(old,new) for s in rows),old)
+        self.assertNotIn('Superan',analysis.report(rows[:-1]))
+
+    def test_adjacent_only(self):
+        def vary():
+            step=0
+            for row in efb_session():
+                if row.startswith('[ss-flujo]'): step=int(row.split('paso=')[1][0])
+                yield row.replace('lotes=440','lotes=500') if step>=2 else row
+        out=analysis.report(vary())
+        self.assertIn('0 ciclos comparables',out)
+        self.assertIn('6 pares adyacentes',out)
+        self.assertNotIn('Superan',out)
+
+    def test_reversible(self):
+        mod=edit.efb_directo
+        original={name:'// Local\n'+'\n'.join(old for old,_ in seq)
+                  for name,seq in mod.EDITS.items()}
+        new=mod.patch(original)
+        self.assertEqual(original,mod.patch(new,reverse=True))
+        for name,seq in mod.EDITS.items():
+            old,replacement=seq[-1]
+            with self.assertRaises(ValueError):
+                mod.patch({**original,name:original[name]+old})
+            with self.assertRaises(ValueError):
+                mod.patch({**new,name:new[name].replace(replacement,old)},reverse=True)

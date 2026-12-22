@@ -3,7 +3,8 @@ extern "C" int64_t port_host_time_ns() {
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
 }
 namespace gpu {
-bool isKeptEfbCopy(u32) { return false; }
+static u32 ssKeptTest=0;
+bool isKeptEfbCopy(u32 address) { return ssKeptTest && address==ssKeptTest; }
 }
 
 // Forzar contenido anterior distinto y comparar cada píxel con la ruta base.
@@ -295,6 +296,7 @@ void main(){c=vec4(1,0,0,1);})";
 
 #include "menu_efb_cases.inc"
 #include "cs_cases.inc"
+#include "efb_directo_cases.inc"
 #include "flujo_cases.inc"
 #include "xfb_cases.inc"
 
@@ -346,7 +348,8 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     postFxCases(im,r,src);
     xfbCases(im,r,src);
     csCases(im,r,src);
-    flowCases(im,r,src);
+    if (ss_flujo::requested()==8) directCases(im,r,src);
+    else flowCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }
 // Se compara la lectura como textura, porque glReadPixels por sí solo

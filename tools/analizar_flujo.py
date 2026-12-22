@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pasos 4, 4.1 y 5. Contrastes independientes dentro de un bloque simétrico."""
+"""Pasos 4 a 6. Contrastes independientes dentro de un bloque simétrico."""
 from statistics import median
 from math import isfinite
 from pathlib import Path
@@ -9,11 +9,12 @@ import sys
 SEQ=(0,1,3,2,2,3,1,0)
 DIRECT=(0,3,3,0)
 SYNC=(0,6,6,0)
-SEQUENCES={4:SEQ,5:DIRECT,6:SYNC}
+EFB=(0,8,8,0)
+SEQUENCES={4:SEQ,5:DIRECT,6:SYNC,8:EFB}
 SYNC_TIMES=('copia_ms','previo_ms','antes_ms','cola_ms','pedido_listo_ms','tarde_ms')
 PHASES={'fbo_ms':'FBO','invalidar_ms':'invalidación','estado_ms':'estado',
         'uniformes_ms':'uniformes','texturas_ms':'texturas','dibujo_ms':'dibujo'}
-TITLES={6:'Preparación anticipada',0:'Control',1:'Adelanto',2:'Rotación',3:'Índices directos'}
+TITLES={8:'EFB directo',6:'Preparación anticipada',0:'Control',1:'Adelanto',2:'Rotación',3:'Índices directos'}
 TAGS=('presenta','flujo','flujo-cola','flujo-gpu','vbo')
 
 def parse(lines):
@@ -23,14 +24,18 @@ def parse(lines):
         if line.startswith('== Tuna Skyward'):
             current.clear()
             seen.clear()
-        for flag in ('[ss-gxhilo-inicio]','[ss-freno]','[ss-flujo-inicio] modo=4','[ss-flujo-inicio] modo=5','[ss-flujo-inicio] modo=6',
+        if '[ss-directo-inicio]' in line:
+            good=re.search(r'\bapi=(ARM|EXT)\b',line) and re.search(r'\bprueba=1\b',line)
+            seen.add('directo-ok' if good else 'directo-fallo')
+            if re.search(r'\bpar=1\b',line): seen.add('directo-par')
+        for flag in ('[ss-gxhilo-inicio]','[ss-freno]','[ss-flujo-inicio] modo=4','[ss-flujo-inicio] modo=5','[ss-flujo-inicio] modo=6','[ss-flujo-inicio] modo=8',
                      '[ss-fetch-inicio]', '[ss-fila] modo=1 ruta=1'):
             if flag not in line: continue
             if flag=='[ss-fetch-inicio]' and 'prueba=1' not in line: continue
             if flag=='[ss-freno]' and '1 cuadro(s)' not in line: continue
             seen.add(flag)
         match=re.search(r'\[ss-([a-z0-9-]+)\]',line)
-        if not match or match[1] not in (*TAGS,'flujo-efb','sinc','sinc-152'): continue
+        if not match or match[1] not in (*TAGS,'flujo-efb','sinc','sinc-152','directo'): continue
         key=match[1]
         if key=='presenta': current.append({})
         if current:
@@ -42,6 +47,7 @@ def valid_window(row,pos,trial=4):
     p,f,q,g,v=[row[x] for x in TAGS]
     n=f['cuadros']
     seq=SEQUENCES[trial]
+    dur=(4.8,6.0) if trial==8 else (9,12)
     if ('duplicate' in row or f['paso']!=pos or f['ruta']!=seq[pos] or f['modo']!=trial or
         n<1 or f['grabados']<=0 or not .90*n<=f['aptos']<=n or f['copias']<f['aptos'] or
         f['rotadas']!=(f['copias'] if seq[pos]==2 else 0) or f['fallos'] or g['fallos'] or
@@ -49,16 +55,26 @@ def valid_window(row,pos,trial=4):
         (seq[pos]!=3 and f['i16_directos']>.10*n) or
         p['negras'] or p['vsync']!=1 or p['modo']!=1 or p['ruta']!=1 or
         v['modo']!=1 or v['ruta']!=1 or p['p95_ms']<=0 or p['intervalos']<=0 or
-        not 9<=p['segundos']<=12 or f['render_ms']<=0 or
+        not dur[0]<=p['segundos']<=dur[1] or f['render_ms']<=0 or
         not 0<=q['permisos']<=q['consultas'] or
         not 0<=g['terminadas']<=g['pendientes']<=g['sondas'] or
         q['solape_ms']>q['preparar_ms']+.002):
         return False
-    if trial in (5,6):
+    if trial in (5,6,8):
         e=row['flujo-efb']
         if (e['cuadros']!=n or not 0<=e['con_fila']<=n or e['aciertos']<0 or
             e['color']<f['copias'] or e['color_ms']<=0 or q['permisos'] or
             (seq[pos]==3 and f['i16_directos']<.90*n)):
+            return False
+    if trial==8:
+        d=row['directo']
+        if not all(isfinite(val) and val>=0 for fields in row.values() for val in fields.values()):
+            return False
+        if (d['ruta']!=seq[pos] or d['cuadros']!=n or d['candidatas']!=f['copias'] or
+            f['i16_directos'] or f['copias_ms']<=0 or 2*d['pares']>d['directas'] or
+            d['directas']+d['frias']>d['candidatas'] or
+            (seq[pos]==0 and (d['directas'] or d['frias'])) or
+            any(val!=int(val) for val in d.values())):
             return False
     if trial==6:
         s=row['sinc']
@@ -110,10 +126,15 @@ def summary(rows):
                 native=total('flujo','i16_directos')/n, ahead=total('flujo-cola','permisos'),rotated=total('flujo','rotadas'),
                 probes=total('flujo-gpu','sondas'),pending=total('flujo-gpu','pendientes'),
                 complete=total('flujo-gpu','terminadas'))
-    if all(w['flujo']['modo'] in (5,6) for w in rows):
+    if all(w['flujo']['modo'] in (5,6,8) for w in rows):
         result.update(row=total('flujo-efb','con_fila')/n,hits=total('flujo-efb','aciertos')/n,
                       colors=total('flujo-efb','color')/n,
                       color_ms=sum(w['flujo-efb']['color_ms']*w['flujo']['cuadros'] for w in rows)/n)
+    if all(w['flujo']['modo']==8 for w in rows):
+        count=total('directo','candidatas')
+        result.update(direct=total('directo','directas'), candidates=count,
+                      cold=total('directo','frias'), pairs=total('directo','pares'),
+                      rate=total('directo','directas')/max(1,count))
     if all(w['flujo']['modo']==6 for w in rows):
         attempts=total('sinc','intentos')
         probes=total('sinc-152','muestras')
@@ -159,18 +180,62 @@ def sync_details(out,a,b,pairs):
                    f"Espera {p['delay']:.2f} → {q['delay']:.2f} ms, "
                    f"FPS nuevos {p['fps']:.2f} → {q['fps']:.2f}. La decisión usa todos los ciclos.")
 
-def report(lines,require_sync=False):
+def adjacent_efb(rows):
+    # Diagnóstico secundario únicamente. En cada ciclo usar 0-1 y 2-3,
+    # sin reutilizar ventanas y sin cambiar el criterio de aceptación.
+    paired=[]
+    for a,b in zip(rows,rows[1:]):
+        try:
+            i,j=int(a['flujo']['paso']),int(b['flujo']['paso'])
+            if (i,j) not in ((0,1),(2,3)): continue
+            if not valid_window(a,i,8) or not valid_window(b,j,8): continue
+            ctrl,test=(a,b) if i==0 else (b,a)
+            if test['directo']['directas']<.90*test['directo']['candidatas']: continue
+            work=[(a['vbo'][k],b['vbo'][k],1.05) for k in ('lotes','indices')]
+            work.append((a['flujo']['copias']/a['flujo']['cuadros'],
+                         b['flujo']['copias']/b['flujo']['cuadros'],1.1))
+            if all(min(x,y)>0 and max(x,y)<=min(x,y)*limit for x,y,limit in work):
+                paired.append((ctrl,test))
+        except (KeyError,ValueError,OverflowError):
+            continue
+    if not paired:
+        return '  Sin pares adyacentes de carga similar.'
+    a,b=(summary(list(g)) for g in zip(*paired))
+    return (f"  Análisis exploratorio de {len(paired)} pares adyacentes. "
+            f"FPS nuevos {a['fps']:.2f} → {b['fps']:.2f}, "
+            f"render {a['render_ms']:.2f} → {b['render_ms']:.2f} ms. "
+            "Solo los ciclos completos pueden justificar el cambio.")
+
+def report(lines,require_sync=False,require_direct=False):
     W,seen=parse(lines)
-    trial=next((m for m in (6,5,4) if f'[ss-flujo-inicio] modo={m}' in seen),None)
+    trial=next((m for m in (8,6,5,4) if f'[ss-flujo-inicio] modo={m}' in seen),None)
+    if require_direct and trial!=8:
+        return 'Falta [ss-flujo-inicio] modo=8 en la última sesión. Revisa el paso 6 y el perfil.'
+    if trial==8 and ('directo-ok' not in seen or 'directo-fallo' in seen):
+        return 'No se confirmó la prueba de píxeles de EFB directo. Mantener el control y revisar [ss-directo-inicio].'
     if require_sync and trial!=6:
         return 'Sin comparación del paso 5. Falta [ss-flujo-inicio] modo=6 en la última sesión.'
     if trial is None:
         return 'Sin comparación. Comprueba TUNA_SS_FLUJO y el ejecutable de la última sesión.'
-    if len(seen)!=5:
+    if len(seen-{'directo-ok','directo-fallo','directo-par'})!=5:
         return 'Falta confirmar GXHILO, FRENO, FETCH o FILA. Comprueba el perfil y el inicio del registro.'
     if not W: return 'Faltan ventanas completas.'
-    out=[f'Última sesión con {len(W)} ventanas. Cada ciclo completo tarda unos {10*len(SEQUENCES[trial])} segundos.']
+    period=5 if trial==8 else 10
+    out=[f'Última sesión con {len(W)} ventanas. Cada ciclo completo tarda unos {period*len(SEQUENCES[trial])} segundos.']
+    if trial==8:
+        active=[w['directo'] for w in W if w.get('directo',{}).get('ruta')==8]
+        calls=sum(d.get('directas',0) for d in active)
+        total=sum(d.get('candidatas',0) for d in active)
+        direct_pairs=sum(d.get('pares',0) for d in active)
+        out.append(f'Prueba de píxeles superada. En toda la variante se usaron {calls:g}/{total:g} copias directas y {direct_pairs:g} parejas.')
+        if 'directo-par' not in seen:
+            out.append('Solo se validó una salida por dibujo.')
     issues=sum(w.get(tag,{}).get('fallos',0) for w in W for tag in ('flujo','flujo-gpu'))
+    if trial==8:
+        if 'directo-par' not in seen and direct_pairs: issues+=1
+        if any(w.get('flujo',{}).get('aptos',0)>0 and w.get('presenta',{}).get('negras',0)>0 for w in W):
+            issues+=1
+            out.append('Se registraron cuadros negros en una ventana con copias aptas.')
     if trial==6:
         issues+=sum(w.get('sinc',{}).get('invalidos',0) for w in W)
         if any(w.get('flujo',{}).get('aptos',0)>0 and w.get('presenta',{}).get('negras',0)>0 for w in W):
@@ -178,11 +243,14 @@ def report(lines,require_sync=False):
             issues+=1
     if issues: out.append(f'Se detectaron {issues:g} fallos. Volver al control.')
     keep=[]
-    for mode in {4:(1,2,3),5:(3,),6:(6,)}[trial]:
+    for mode in {4:(1,2,3),5:(3,),6:(6,),8:(8,)}[trial]:
         groups=compare_groups(W,mode,trial)
         label=TITLES[mode]
         out.append(f'{label} — {len(groups)} ciclos comparables')
+        if trial==8 and len(groups)<3 and not issues: out.append(adjacent_efb(W))
         if not groups:
+            if trial==8:
+                out.append('  Sin ciclos completos comparables. Mantén la cámara fija y comprueba la actividad EFB.')
             if trial==6:
                 data=[w['sinc'] for w in W if w.get('sinc',{}).get('ruta')==6]
                 frames=sum(s.get('cuadros',0) for s in data)
@@ -204,6 +272,14 @@ def report(lines,require_sync=False):
             f"Listo hasta consumo {b['listo_ms']:.2f} ms, valla {b['valla_ms']:.3f} ms.",
             f"  GPU pendiente al empezar en {b['pending']:g}/{b['probes']:g} sondas. "
             f"Terminó durante la copia en {b['complete']:g} de ellas."))
+        if trial==8:
+            out.append(f"  En ciclos comparables, {b['direct']:g}/{b['candidates']:g} directas ({b['rate']:.1%}), "
+                       f"{b['pairs']:g} parejas y {b['cold']:g} destinos sin preparar.")
+            out.append(f"  Tres regiones de posprocesado, {a['copias_ms']:.2f} → {b['copias_ms']:.2f} ms por cuadro. "
+                       f"Todas las copias de color, {a['color_ms']:.2f} → {b['color_ms']:.2f} ms. Los tiempos se solapan.")
+            if b['rate']<.9 or any(w['directo']['directas']<.8*w['directo']['candidatas'] for _,ys in pairs for w in ys):
+                out.append('  Cobertura de EFB directo insuficiente. Revisa las direcciones y los cambios de tamaño.')
+                continue
         if trial==6:
             sync_details(out,a,b,pairs)
             if a['used']>.10 or b['used']<.50 or b['antes_ms']<=0:
@@ -212,7 +288,7 @@ def report(lines,require_sync=False):
             if b['pedido_listo_ms']>=a['pedido_listo_ms']:
                 out.append('  No se acortó el tiempo entre el pedido y el cuadro listo.')
                 continue
-        if trial in (5,6):
+        if trial in (5,6,8):
             for title,v in ((TITLES[0],a),(label,b)):
                 out.append(f"  {title} — preparación {v['preparar_ms']:.2f} ms, fila en {v['row']:.1%} de cuadros, "
                            f"{v['hits']:.2f} aciertos y {v['colors']:.2f} copias de color por cuadro ({v['color_ms']:.2f} ms).")
@@ -239,7 +315,7 @@ def report(lines,require_sync=False):
     return '\n'.join(out)
 
 if __name__=='__main__':
-    if len(sys.argv)!=2 and sys.argv[2:]!=['--sincronia']:
-        sys.exit('Uso: python3 tools/analizar_flujo.py launcher.log [--sincronia]')
+    if len(sys.argv)!=2 and sys.argv[2:] not in (['--sincronia'],['--directo']):
+        sys.exit('Uso: python3 tools/analizar_flujo.py launcher.log [--sincronia|--directo]')
     with Path(sys.argv[1]).open(errors='replace',encoding='utf-8') as src:
-        print(report(src,require_sync=len(sys.argv)==3))
+        print(report(src,require_sync=sys.argv[2:]==['--sincronia'],require_direct=sys.argv[2:]==['--directo']))

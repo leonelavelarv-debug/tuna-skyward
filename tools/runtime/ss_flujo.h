@@ -41,7 +41,7 @@ inline bool equals(const char* k,const char* v) {
 }
 inline unsigned requested() {
     const char* p=std::getenv("TUNA_SS_FLUJO");
-    if (!p || *p<'1' || *p>'7' || p[1]) return 0;
+    if (!p || *p<'1' || *p>'8' || p[1]) return 0;
     if (*p>='6' && (equals("TUNA_UPLOAD_WORKER","0") || equals("TUNA_CUT_AT_COPY","0") ||
                      !equals("TUNA_SS_MENU","3"))) return 0;
     if (!equals("TUNA_SS_PRESENTA","1") || !equals("TUNA_SS_VBO","1") ||
@@ -61,6 +61,7 @@ struct Window {
     uint64_t render=0, cpu=0, copy=0, thread=0, prepare=0, overlap=0, ready=0, fence=0;
     unsigned frames=0, eligible=0, targets=0, swapped=0, errors=0, samples=0;
     unsigned narrowFrames=0, probes=0, busy=0, completed=0, failed=0;
+    unsigned direct=0, pairs=0, cold=0;
     unsigned rowFrames=0, tileHits=0, colorCalls=0;
     int64_t colorNs=0;
 };
@@ -72,6 +73,7 @@ struct Trial {
     bool syncTrial() const { return mode==6 || mode==7; }
     unsigned route() const {
         constexpr unsigned seq[]={0,1,3,2,2,3,1,0};
+        if (mode==8) return step==1 || step==2 ? 8 : 0;
         if (mode==7) return 6;
         if (mode==6) return step==1 || step==2 ? 6 : 0;
         if (mode==5) return step==1 || step==2 ? 3 : 0;
@@ -136,8 +138,11 @@ struct Trial {
         // ss-fila y ss-render se reinician por separado cada 120 cuadros.
         port_log("[ss-flujo-efb] cuadros=%u con_fila=%u aciertos=%u color=%u color_ms=%.3f",
                  w.frames,w.rowFrames,w.tileHits,w.colorCalls,w.colorNs/frame);
+        if (mode==8)
+            port_log("[ss-directo] ruta=%u cuadros=%u candidatas=%u directas=%u pares=%u frias=%u",
+                     route(),w.frames,w.targets,w.direct,w.pairs,w.cold);
         if (syncTrial()) ss_sinc::stats.report(route());
-        if ((mode==4 || mode==5 || mode==6) && w.eligible) step=(step+1)%(mode==4 ? 8 : 4);
+        if ((mode==4 || mode==5 || mode==6 || mode==8) && w.eligible) step=(step+1)%(mode==4 ? 8 : 4);
         ss_sinc::enabled.store(route()==6);
         narrow.store(route()==3);
         w={};

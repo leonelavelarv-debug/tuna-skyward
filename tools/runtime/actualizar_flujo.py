@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Actualiza SOUP01 al paso 4.1 o 5 sin regenerar el runtime."""
+"""Actualiza SOUP01 al paso 4.1, 5 o 6 sin regenerar el runtime."""
 import hashlib
 import os
 import sys
 import tempfile
 from pathlib import Path
 if __package__:
-    from . import sincronia
+    from . import sincronia, efb_directo
 else:
-    import sincronia
+    import sincronia, efb_directo
 
 INC='#include "ss_cs.h"'
 ADD=INC+'\n#include "ss_flujo.h"'
@@ -198,17 +198,20 @@ def patch(files):
         out[name]=src
     return out
 
-def update(workspace,paso5=False):
+def update(workspace,paso5=False,paso6=False):
     ws=Path(workspace).resolve(strict=True)
     root=ws/'runtime-skyward-soup01'
     dst=root/'tuna_gx'/'src'
-    if not (dst/'ss_cs.h').is_file() or dst.resolve()!=dst or any((dst/n).is_symlink() for n in [*EDITS,*PREVIOUS,*sincronia.EDITS,'ss_sincronia.h']):
+    if not (dst/'ss_cs.h').is_file() or dst.resolve()!=dst or any((dst/n).is_symlink() for n in [*EDITS,*PREVIOUS,*sincronia.EDITS,'ss_sincronia.h','ss_efb_directo.h']):
         raise ValueError('Se requiere la copia local del paso 3 en runtime-skyward-soup01/tuna_gx/src.')
     before={name:(dst/name).read_bytes() for name in EDITS}
-    paso5=paso5 or b'ss_sinc::Slot' in before['gl_renderer.cpp']
+    paso6=paso6 or b'ss_directo::Pipeline' in before['gl_renderer.cpp']
+    paso5=paso5 or paso6 or b'ss_sinc::Slot' in before['gl_renderer.cpp']
     if paso5:
         before['gx_recorder.cpp']=(dst/'gx_recorder.cpp').read_bytes()
     original={n:src.decode().replace('\r\n','\n') for n,src in before.items()}
+    if 'ss_directo::Pipeline' in original['gl_renderer.cpp']:
+        original=efb_directo.patch(original,reverse=True)
     # Retirar en memoria únicamente las sustituciones conocidas para
     # verificar también las anclas de 4.1 antes de una segunda instalación.
     if paso5 and 'ss_sinc::Slot' in original['gl_renderer.cpp']:
@@ -221,10 +224,15 @@ def update(workspace,paso5=False):
     changed=patch(original)
     if paso5:
         changed=sincronia.patch(changed)
+    if paso6:
+        changed=efb_directo.patch(changed)
     result={n:(s.replace('\n','\r\n') if b'\r\n' in before[n] else s).encode() for n,s in changed.items()}
-    for name,expected in {**PREVIOUS,'ss_sincronia.h':None}.items():
+    headers={**PREVIOUS,'ss_sincronia.h':None}
+    if paso6:
+        headers['ss_efb_directo.h']=None
+    for name,expected in headers.items():
         header=Path(__file__).with_name(name).read_bytes().replace(b'\r\n',b'\n')
-        if not (dst/name).exists() and name in ('ss_flujo.h','ss_sincronia.h'):
+        if not (dst/name).exists() and name in ('ss_flujo.h','ss_sincronia.h','ss_efb_directo.h'):
             result[name]=header
             continue
         before[name]=(dst/name).read_bytes()
@@ -232,7 +240,9 @@ def update(workspace,paso5=False):
         if old==header:
             result[name]=before[name]
         elif (hashlib.sha256(old).hexdigest()==expected or
-              (name=='ss_flujo.h' and hashlib.sha256(old).hexdigest()=='981708ac24a3e0c9fb88da57ad342b2c0d00400cff0509d7d138d7b1c3f6b5d9')):
+              (name=='ss_flujo.h' and hashlib.sha256(old).hexdigest() in (
+                  '981708ac24a3e0c9fb88da57ad342b2c0d00400cff0509d7d138d7b1c3f6b5d9',
+                  '52661767f53621eb0e14dbc23c4361165954e77b2459944c107ab4652ffca703'))):
             result[name]=header.replace(b'\n',b'\r\n') if b'\r\n' in before[name] else header
         else:
             raise ValueError(f'La cabecera local {name} ha cambiado. Se conserva sin cambios.')
@@ -262,6 +272,6 @@ def update(workspace,paso5=False):
 
 if __name__=='__main__':
     try:
-        update(sys.argv[1],'--sincronia' in sys.argv[2:])
+        update(sys.argv[1],'--sincronia' in sys.argv[2:],'--directo' in sys.argv[2:])
     except (ValueError,OSError) as exc:
         sys.exit(f'Actualización cancelada. {exc}')

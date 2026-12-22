@@ -76,12 +76,21 @@ for fetch in 0 1; do
 done
 
 # Paso 4 con el perfil estable, sin cambiar el entorno del resto de pruebas.
-for flow in 4 5 6 7; do
+for flow in 4 5 6 7 8; do
 TUNA_SS_FLUJO="$flow" TUNA_SS_PRESENTA=1 TUNA_SS_VBO=1 TUNA_SS_FILA=1 TUNA_SS_TILES=1 \
   TUNA_SS_GXHILO=1 TUNA_SS_FRENO=1 TUNA_SS_RES=100 TUNA_SS_FETCH=1 TUNA_SS_LOTES=0 \
   TUNA_SS_Z2=0 TUNA_SS_MENU=3 TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 TUNA_DEBUG=0 \
   EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
 done
+
+if [[ ${SS_TEST_MESA_FALLBACK:-0} = 1 ]]; then
+    env -u SS_REQUIRE_FETCH -u SS_REQUIRE_DIRECT SS_REQUIRE_FALLBACK=1 \
+      MESA_EXTENSION_OVERRIDE=-GL_EXT_shader_framebuffer_fetch TUNA_SS_FLUJO=8 \
+      TUNA_SS_PRESENTA=1 TUNA_SS_VBO=1 TUNA_SS_FILA=1 TUNA_SS_TILES=1 TUNA_SS_GXHILO=1 \
+      TUNA_SS_FRENO=1 TUNA_SS_RES=100 TUNA_SS_FETCH=1 TUNA_SS_LOTES=0 TUNA_SS_MENU=3 \
+      TUNA_SS_COPIAS=7 TUNA_SS_RENDER=7 TUNA_SS_EFB=3 TUNA_DEBUG=0 \
+      EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}" "$tmp/efb"
+fi
 
 # Comparar los triángulos y el estado de los vértices con el camino original.
 "${CXX:-c++}" -std=c++20 -pthread -O1 -DTARGET_PC=1 -DTUNA_KNULLI=1 -ffunction-sections -fdata-sections \
