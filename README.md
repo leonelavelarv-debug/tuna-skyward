@@ -317,6 +317,15 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
+### Paso 7 · Presentación y copias EFB en H700
+
+La [guía de salida](docs/Salida_H700.md) resume los 39 ciclos del paso 6.1
+y explica la comparación entre la ruta habitual, EFB directo, XFB directo
+y ambas rutas juntas. El instalador experimental se ejecuta en WSL con
+`bash scripts/salida_h700.sh iniciar KNULLI`. Activa `TUNA_SS_FLUJO=9`.
+Usa `medir` para leer el registro y `normal` con el juego cerrado para
+volver al perfil diario.
+
 ### Paso 6.1 · Copias directas desde el EFB en H700
 
 La [guía del paso 6.1](docs/EFB_directo_H700.md) explica la comparación de

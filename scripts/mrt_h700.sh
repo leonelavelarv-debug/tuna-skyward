@@ -8,6 +8,7 @@ if [[ ${1:-} == cs || ${1:-} == flujo ]]; then profile=$1; shift; fi
 flow_mode=5
 if [[ ${1:-} == sinc ]]; then profile=flujo; flow_mode=6; shift; fi
 if [[ ${1:-} == directo ]]; then profile=flujo; flow_mode=8; shift; fi
+if [[ ${1:-} == salida ]]; then profile=flujo; flow_mode=9; shift; fi
 action=${1:-iniciar}
 ip=${2:-KNULLI}
 export WS=${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}
@@ -37,6 +38,7 @@ if [[ $action == iniciar || $action == compilar ]]; then
         options=()
         if [[ $flow_mode == 6 ]]; then options+=(--sincronia); fi
         if [[ $flow_mode == 8 ]]; then options+=(--directo); fi
+        if [[ $flow_mode == 9 ]]; then options+=(--salida); fi
         python3 tools/runtime/actualizar_flujo.py "$WS" "${options[@]}"
     else
         python3 tools/runtime/actualizar_mrt.py "$WS"
@@ -59,11 +61,17 @@ if [[ $action == iniciar || $action == compilar ]]; then
             grep -Fq 'workerBuilder.ssStart' "$gx/gl_renderer.cpp" ||
             { echo 'Falta la preparación del paso 5 en la copia privada.' >&2; exit 1; }
     fi
-    if [[ $flow_mode == 8 ]]; then
+    if [[ $flow_mode == 8 || $flow_mode == 9 ]]; then
         grep -Fq 'ssDirecto.init' "$gx/gl_renderer.cpp" &&
             grep -Fq '[ss-directo61]' "$gx/ss_efb_directo.h" &&
-            grep -Fq 'ss_flujo::trial.mode==8' "$gx/host.cpp" ||
+            grep -Eq 'ss_flujo::trial.mode(==|>=)8' "$gx/host.cpp" ||
             { echo 'Faltan los cambios del paso 6.1 en el runtime local.' >&2; exit 1; }
+    fi
+    if [[ $flow_mode == 9 ]]; then
+        grep -Fq 'ssFlow.usesXfb()' "$gx/gl_renderer.cpp" &&
+            grep -Fq '[ss-salida-inicio] rev=7' "$gx/host.cpp" &&
+            grep -Fq 'bool usesXfb()' "$gx/ss_flujo.h" ||
+            { echo 'Falta la integración de salida del paso 7.' >&2; exit 1; }
     fi
     bash scripts/compilar_aarch64.sh
     if [[ $action == compilar && $profile != flujo ]]; then exit 0; fi
@@ -81,7 +89,9 @@ if [[ $action == medir ]]; then
     connect_console 'cat /userdata/roms/ports/tunaskyward/launcher.log' > "$log"
     echo "Registro local guardado en $log"
     if [[ $profile == flujo ]]; then
-        if [[ $flow_mode == 8 ]]; then
+        if [[ $flow_mode == 9 ]]; then
+            python3 tools/analizar_flujo.py "$log" --salida
+        elif [[ $flow_mode == 8 ]]; then
             python3 tools/analizar_flujo.py "$log" --directo
         elif [[ $flow_mode == 6 ]]; then
             python3 tools/analizar_flujo.py "$log" --sincronia
@@ -114,10 +124,15 @@ if [[ $action == enviar || $action == compilar ]]; then
             LC_ALL=C grep -aFq '[ss-sinc]' "$file" && LC_ALL=C grep -aFq '[ss-sinc-152]' "$file" ||
                 { echo "Falta el paso 5 en el ejecutable. Se conserva la versión de la consola." >&2; exit 1; }
         fi
-        if [[ $flow_mode == 8 ]]; then
+        if [[ $flow_mode == 8 || $flow_mode == 9 ]]; then
             LC_ALL=C grep -aFq '[ss-directo-inicio]' "$file" && LC_ALL=C grep -aFq '[ss-directo] ruta=' "$file" &&
                 LC_ALL=C grep -aFq '[ss-directo61]' "$file" && LC_ALL=C grep -aFq 'rev=61' "$file" ||
                 { echo "El ejecutable carece del paso 6.1. Se cancela el envío." >&2; exit 1; }
+        fi
+        if [[ $flow_mode == 9 ]]; then
+            LC_ALL=C grep -aFq '[ss-salida-inicio] rev=7' "$file" &&
+                LC_ALL=C grep -aFq '[ss-salida] paso=' "$file" ||
+                { echo "No se detectó el paso 7 en el ejecutable. Se conserva la versión instalada." >&2; exit 1; }
         fi
         if [[ $action == compilar ]]; then echo "Flujo verificado en $file"; exit 0; fi
     fi
@@ -154,7 +169,7 @@ elif [ "$profile" = flujo ]; then
         cat > "$dir/nuevo"
         echo "$hash  $dir/nuevo" | sha256sum -c -
         sed -E "/^TUNA_(PROFILE|SYNC_LAG|SS_(LOTES|MENU|TILES|POST|FILA|PRESENTA|POSTFX|REGISTRO|Z2|FETCH|VBO|REGION|PACK24|RES|GXHILO|FRENO|REVERB|GPUTIEMPO|DLCONFIA|MRT|CS|COLA|XFB|FLUJO))=/d" env.txt > "$dir/config"
-        if [ "$flow_mode" = 6 ] || [ "$flow_mode" = 8 ]; then
+        if [ "$flow_mode" = 6 ] || [ "$flow_mode" = 8 ] || [ "$flow_mode" = 9 ]; then
             sed -E "/^TUNA_(UPLOAD_WORKER|CUT_AT_COPY|SYNC)=0[[:space:]]*$/d" "$dir/config" > "$dir/perfil"
             mv "$dir/perfil" "$dir/config"
         fi

@@ -346,3 +346,79 @@ class DirectEfb(unittest.TestCase):
                 mod.patch({**original,name:original[name]+old})
             with self.assertRaises(ValueError):
                 mod.patch({**new,name:new[name].replace(replacement,old)},reverse=True)
+
+
+def output_session(count=3,gain=4):
+    yield '== Tuna Skyward'
+    yield '[ss-salida-inicio] rev=7 shader=1'
+    yield '[ss-fetch-inicio] ext=0 arm=1 api=ARM prueba=1'
+    yield '[ss-flujo-inicio] modo=9'
+    yield '[ss-directo-inicio] api=ARM imagenes=8 prueba=1 par=1 rev=61 variante=color doble=color'
+    yield '[ss-gxhilo-inicio] GX en su propio hilo'
+    yield '[ss-freno] el juego espera si el renderer lleva 1 cuadro(s) sin tomar'
+    yield '[ss-fila] modo=1 ruta=1'
+    for _ in range(count):
+        for i,k in enumerate((0,10,8,9,9,8,10,0)):
+            e=k in (8,10)
+            x=k in (9,10)
+            n=50+(gain if k==10 else int(x))
+            yield (f'[ss-presenta] modo=1 ruta=1 vsync=1 segundos=5.01 nuevas={n} repetidas=0 '
+                   f'negras=0 espera_ms=212 intervalos={n-1} p95_ms=104')
+            yield (f'[ss-salida] paso={i} ruta={k} cuadros={n} xfb={n} aptas={n} directas={n if x else 0} '
+                   f'guardadas=0 presentar_ms={2*n if x else 5*n} swap_ms=23')
+            yield (f'[ss-flujo] modo=9 paso={i} ruta={k} cuadros={n} grabados={n} aptos={n} '
+                   f'copias={n*3} rotadas=0 i16_directos=0 fallos=0 render_ms={80 if e else 85} '
+                   'cpu_ms=40 copias_ms=17 cpu_copias_ms=1.1')
+            yield (f'[ss-flujo-cola] muestras={n} consultas=0 permisos=0 preparar_ms=32 solape_ms=25 '
+                   'listo_ms=19 valla_ms=0.02')
+            yield '[ss-flujo-gpu] sondas=2 pendientes=2 terminadas=0 fallos=0'
+            yield f'[ss-flujo-efb] cuadros={n} con_fila={n} aciertos={8*n} color={22*n} color_ms=43'
+            yield f'[ss-directo] ruta={k} cuadros={n} candidatas={3*n} directas={3*n if e else 0} pares=0 frias=0'
+            yield f'[ss-vbo] modo=1 ruta=1 cuadros={n} lotes=470 indices=330000'
+
+
+class Output(unittest.TestCase):
+    def test_joint(self):
+        out=analysis.report(output_session(),require_output=True)
+        self.assertIn('Paso 7 activo',out)
+        self.assertIn('40 segundos',out)
+        self.assertEqual(out.count('3 ciclos comparables'),3)
+        self.assertIn('presentar 2.00 ms',out)
+        self.assertIn('presentar 5.00 ms',out)
+        self.assertIn('XFB directo 324/324',out)
+        self.assertIn('Superan el criterio numérico EFB + XFB.',out)
+        self.assertIn('Mantener el control',analysis.report(output_session(gain=1)))
+        self.assertNotIn('Superan',analysis.report(output_session(count=2)))
+        self.assertNotIn('Superan',analysis.report(list(output_session())[:-1]))
+        self.assertIn('Falta [ss-flujo-inicio] modo=9',analysis.report(efb_session(),require_output=True))
+        self.assertIn('Aún no hay muestras',analysis.report(output_session(count=0),require_output=True))
+        self.assertNotIn('Superan',analysis.report(list(output_session())+list(output_session(count=0))))
+
+    def test_same_eight_windows(self):
+        raw=list(output_session())
+        for old,new in [('shader=1','shader=0'),('rev=61','rev=60'),('prueba=1 par=1','prueba=0 par=0'),
+                        ('[ss-salida]','[otro]'),('cuadros=54 xfb=54','cuadros=54 xfb=53'),
+                        ('aptas=51','aptas=0'),('directas=51','directas=0'),('guardadas=0','guardadas=1'),
+                        ('directas=54','directas=53'),('directas=162','directas=0'),
+                        ('candidatas=153 directas=0','candidatas=153 directas=153'),
+                        ('presentar_ms=102','presentar_ms=2000'),('presentar_ms=102','otro=102'),
+                        ('swap_ms=23','swap_ms=-1'),('modo=9 paso=7','modo=8 paso=7'),
+                        ('paso=4 ruta=9','paso=4 ruta=10'),('cuadros=51 lotes=470','cuadros=51 lotes=520'),
+                        ('negras=0','negras=1'),('fallos=0','fallos=1'),('intervalos=53 p95_ms=104','intervalos=53 p95_ms=112')]:
+            with self.subTest(old=old,new=new):
+                lines=[s.replace(old,new) for s in raw]
+                self.assertNotEqual(raw,lines)
+                self.assertNotIn('Superan',analysis.report(lines,require_output=True))
+
+    def test_reversible(self):
+        mod=edit.salida
+        original={name:'// Local\n'+'\n'.join(old for old,_ in seq)
+                  for name,seq in mod.EDITS.items()}
+        new=mod.patch(original)
+        self.assertEqual(original,mod.patch(new,reverse=True))
+        for name,seq in mod.EDITS.items():
+            old,replacement=seq[-1]
+            with self.assertRaises(ValueError):
+                mod.patch({**original,name:original[name]+old})
+            with self.assertRaises(ValueError):
+                mod.patch({**new,name:new[name].replace(replacement,old)},reverse=True)

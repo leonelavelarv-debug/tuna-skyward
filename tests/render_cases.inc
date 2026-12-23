@@ -349,7 +349,7 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     xfbCases(im,r,src);
     csCases(im,r,src);
     if (ss_flujo::requested()==8) directCases(im,r,src);
-    else flowCases(im,r,src);
+    else if (ss_flujo::requested()!=9) flowCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }
 // Se compara la lectura como textura, porque glReadPixels por sí solo

@@ -1681,6 +1681,10 @@ def patch_present(src, work, patched):
                     patched['gx_recorder.cpp'] = files['gx_recorder.cpp']
                     try:
                         files = actualizar_flujo.efb_directo.patch(files)
+                        try:
+                            files = actualizar_flujo.salida.patch(files)
+                        except ValueError as exc:
+                            print("AVISO de salida del paso 7", exc)
                     except ValueError as exc:
                         print("AVISO de EFB directo del paso 6", exc)
                 except ValueError as exc:

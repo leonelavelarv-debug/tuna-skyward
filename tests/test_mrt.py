@@ -187,6 +187,28 @@ exec sh -c "${script//\/userdata\/roms\/ports\/tunaskyward/$CARD}"
         self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
         self.assertEqual(self.env.read_bytes(),initial)
 
+    def test_salida(self):
+        original=self.orig+b"TUNA_SS_FLUJO=8\nTUNA_PROFILE=1\n"
+        self.env.write_bytes(original)
+        self.bin.write_bytes(self.bin.read_bytes()+b" [ss-flujo-inicio] [ss-flujo] [ss-flujo-cola] [ss-flujo-gpu]"
+                             b" [ss-flujo-efb] [ss-reverb] [ss-gxhilo-inicio] [ss-freno]"
+                             b" [ss-directo-inicio] [ss-directo] ruta= [ss-directo61] rev=61")
+        for marker in (b" [ss-salida-inicio] rev=7",b" [ss-salida] paso="):
+            self.invoke("salida","enviar",success=False)
+            self.assertEqual(self.env.read_bytes(),original)
+            self.bin.write_bytes(self.bin.read_bytes()+marker)
+        self.invoke("salida","enviar")
+        backup,=self.card.glob(".flujo-*")
+        lines=self.env.read_text().splitlines()
+        self.assertEqual([x for x in lines if x.startswith("TUNA_SS_FLUJO=")],["TUNA_SS_FLUJO=9"])
+        self.assertFalse(any(x.startswith(("TUNA_PROFILE=","TUNA_SS_XFB=")) for x in lines))
+        self.assertIn("TUNA_SS_ESPADA=stick",lines)
+        self.invoke("salida","normal")
+        self.assertNotIn("TUNA_SS_FLUJO",self.env.read_text())
+        self.invoke("salida","restaurar","KNULLI",backup.name)
+        self.assertEqual(self.exe.read_bytes(),b"ss-z2-inicio")
+        self.assertEqual(self.env.read_bytes(),original)
+
     def test_cs_installation(self):
         self.invoke("cs","enviar",success=False)
         self.assertEqual(self.env.read_bytes(),self.orig)
