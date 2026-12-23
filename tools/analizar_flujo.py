@@ -17,13 +17,16 @@ PHASES={'fbo_ms':'FBO','invalidar_ms':'invalidación','estado_ms':'estado',
 TITLES={8:'EFB directo',6:'Preparación anticipada',0:'Control',1:'Adelanto',2:'Rotación',3:'Índices directos'}
 TAGS=('presenta','flujo','flujo-cola','flujo-gpu','vbo')
 
-def parse(lines):
+def parse(lines,boot=None):
     current=[]
     seen=set()
     for line in lines:
         if line.startswith('== Tuna Skyward'):
             current.clear()
             seen.clear()
+            if boot is not None: boot.clear()
+        if boot is not None and ('[ss-directo61]' in line or '[ss-directo-inicio]' in line):
+            boot.append(line[line.index('[ss-directo'):].strip())
         if '[ss-directo-inicio]' in line:
             good=re.search(r'\bapi=(ARM|EXT)\b',line) and re.search(r'\bprueba=1\b',line)
             seen.add('directo-ok' if good else 'directo-fallo')
@@ -207,21 +210,40 @@ def adjacent_efb(rows):
             "Solo los ciclos completos pueden justificar el cambio.")
 
 def report(lines,require_sync=False,require_direct=False):
-    W,seen=parse(lines)
+    boot=[]
+    W,seen=parse(lines,boot)
     trial=next((m for m in (8,6,5,4) if f'[ss-flujo-inicio] modo={m}' in seen),None)
     if require_direct and trial!=8:
         return 'Falta [ss-flujo-inicio] modo=8 en la última sesión. Revisa el paso 6 y el perfil.'
-    if trial==8 and ('directo-ok' not in seen or 'directo-fallo' in seen):
-        return 'No se confirmó la prueba de píxeles de EFB directo. Mantener el control y revisar [ss-directo-inicio].'
+    start=''
+    if trial==8:
+        headers=[s for s in boot if s.startswith('[ss-directo-inicio]')]
+        if not headers:
+            return 'Falta [ss-directo-inicio]. Espera al menú y vuelve a medir antes de iniciar la prueba larga.'
+        if len(headers)!=1:
+            return 'Hay varios arranques de EFB en la misma sesión. Mantener el control y revisar el registro.'
+        fields=dict(re.findall(r'\b(\w+)=(\w+)',headers[0]))
+        revision=fields.get('rev')
+        if 'directo-ok' not in seen or 'directo-fallo' in seen:
+            message='EFB directo desactivado. Se usó la copia habitual. Omite la prueba larga y guarda launcher.log.'
+            if revision is None:
+                return message+' El paso 6 original no registró la causa. Instala la revisión 6.1.'
+            return '\n'.join([message]+boot)
+        if revision=='61' and fields.get('variante') not in ('mascara','color'):
+            return 'Registro de arranque 6.1 incompleto. Vuelve a medir antes de continuar.'
+        start=(f"EFB directo validado en el arranque. API {fields['api']}, "
+               f"variante {fields.get('variante','original')}, par={fields.get('par','?')}.\n")
+        if not any('flujo' in w for w in W):
+            return start+'Aún no hay muestras. Entra a la zona de prueba, mantén la cámara fija 4 minutos y vuelve a medir.'
     if require_sync and trial!=6:
         return 'Sin comparación del paso 5. Falta [ss-flujo-inicio] modo=6 en la última sesión.'
     if trial is None:
         return 'Sin comparación. Comprueba TUNA_SS_FLUJO y el ejecutable de la última sesión.'
     if len(seen-{'directo-ok','directo-fallo','directo-par'})!=5:
-        return 'Falta confirmar GXHILO, FRENO, FETCH o FILA. Comprueba el perfil y el inicio del registro.'
+        return start+'Falta confirmar GXHILO, FRENO, FETCH o FILA. Comprueba el perfil y el inicio del registro.'
     if not W: return 'Faltan ventanas completas.'
     period=5 if trial==8 else 10
-    out=[f'Última sesión con {len(W)} ventanas. Cada ciclo completo tarda unos {period*len(SEQUENCES[trial])} segundos.']
+    out=[start+f'Última sesión con {len(W)} ventanas. Cada ciclo completo tarda unos {period*len(SEQUENCES[trial])} segundos.']
     if trial==8:
         active=[w['directo'] for w in W if w.get('directo',{}).get('ruta')==8]
         calls=sum(d.get('directas',0) for d in active)

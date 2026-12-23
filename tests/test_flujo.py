@@ -272,6 +272,30 @@ def efb_session(count=3,gain=3,paired=True):
 
 
 class DirectEfb(unittest.TestCase):
+    def test_live_check(self):
+        start=['[ss-fetch-inicio] api=ARM prueba=1','[ss-flujo-inicio] modo=8']
+        bare='[ss-directo-inicio] api=ARM imagenes=8 prueba=0 par=0'
+        old=analysis.report(start+[bare],require_direct=True)
+        self.assertIn('EFB directo desactivado',old)
+        self.assertIn('no registró la causa',old)
+        self.assertNotIn('validado',analysis.report(start,require_direct=True))
+        info='[tuna-gx] [ss-directo61] etapa=destino salidas=1 variante=color x=0 y=0 canal=0 esperado=163 leido=92'
+        fail=start+[info,bare+' rev=61 variante=ninguna doble=ninguna']
+        bad=analysis.report(list(efb_session())+['== Tuna Skyward 2']+fail,require_direct=True)
+        self.assertIn('Omite la prueba larga',bad)
+        self.assertIn('esperado=163 leido=92',bad)
+        self.assertNotIn('Superan',bad)
+        good=bare.replace('prueba=0','prueba=1')+' rev=61 variante=color doble=ninguna'
+        out=analysis.report(fail+['== Tuna Skyward 3']+start+[good],require_direct=True)
+        self.assertIn('EFB directo validado',out)
+        self.assertIn('variante color, par=0',out)
+        self.assertIn('Aún no hay muestras',out)
+        self.assertNotIn('leido=92',out)
+        self.assertNotIn('Superan',out)
+        self.assertNotIn('validado',analysis.report(start+[good, bare],require_direct=True))
+        current=(s+' rev=61 variante=mascara doble=color' if '[ss-directo-inicio]' in s else s for s in efb_session())
+        self.assertIn('Superan el criterio numérico EFB directo.',analysis.report(current,require_direct=True))
+
     def test_full(self):
         out=analysis.report(efb_session(),require_direct=True)
         self.assertIn('Superan el criterio numérico EFB directo.',out)

@@ -317,15 +317,17 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
-### Paso 6 · Copias directas desde el EFB en H700
+### Paso 6.1 · Copias directas desde el EFB en H700
 
-La [guía del paso 6](docs/EFB_directo_H700.md) explica la comparación de
+La [guía del paso 6.1](docs/EFB_directo_H700.md) explica la comparación de
 las copias de 152 × 85 y 42 × 76 usando el color del framebuffer actual.
-Con la copia del paso 5 lista y el juego cerrado, ejecuta en WSL
+Con la copia del paso 6 lista y el juego cerrado, ejecuta en WSL
 `bash scripts/efb_directo_h700.sh iniciar KNULLI`. El instalador configura
-`TUNA_SS_FLUJO=8`. Tras salir del juego, mide con
-`bash scripts/efb_directo_h700.sh medir KNULLI` y vuelve al perfil de
-uso diario con `bash scripts/efb_directo_h700.sh normal KNULLI`.
+`TUNA_SS_FLUJO=8`. Desde el menú, ejecuta en WSL
+`bash scripts/efb_directo_h700.sh medir KNULLI`. Continúa con la prueba
+larga solo si se valida la copia directa. Tras salir del juego, repite
+la medición y vuelve al perfil de uso diario con
+`bash scripts/efb_directo_h700.sh normal KNULLI`.
 
 ### Paso 5 · Preparación anticipada de GX en H700
 

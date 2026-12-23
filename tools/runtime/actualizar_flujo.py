@@ -229,7 +229,7 @@ def update(workspace,paso5=False,paso6=False):
     result={n:(s.replace('\n','\r\n') if b'\r\n' in before[n] else s).encode() for n,s in changed.items()}
     headers={**PREVIOUS,'ss_sincronia.h':None}
     if paso6:
-        headers['ss_efb_directo.h']=None
+        headers['ss_efb_directo.h']='678eb87b1ae76c5c443d48b4a640abbe28b5f96965be58d7ebbb7a9c5c316938'
     for name,expected in headers.items():
         header=Path(__file__).with_name(name).read_bytes().replace(b'\r\n',b'\n')
         if not (dst/name).exists() and name in ('ss_flujo.h','ss_sincronia.h','ss_efb_directo.h'):

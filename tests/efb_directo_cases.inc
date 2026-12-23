@@ -14,6 +14,9 @@ static void directCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     glViewport(9,4,27,10);
     glEnable(GL_SCISSOR_TEST);
     glColorMask(1,0,0,1);
+    // En la revisión inicial, incluso un error de otra fase rechazaba
+    // un dibujo correcto porque solo se consultaba al final de verify.
+    glEnable(GLenum(0xffffffffu));
     const bool supported=pipe.init(ss_efb::fetch.api,im.copyVao,kCopyVs,compileShader,linkProgram);
     GLint view[4]; GLboolean mask[4];
     glGetIntegerv(GL_VIEWPORT,view);
@@ -137,6 +140,44 @@ static void directCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     pipe.two.destroy();
     compare({a,b},2,0);
     pipe.destroy();
+    const auto dither=glIsEnabled(GL_DITHER);
+    auto damage=[](GLenum type,std::string shader) {
+        if (type==GL_FRAGMENT_SHADER) {
+            const auto pos=shader.find("if (origin.z!=0)");
+            assert(pos!=std::string::npos);
+            shader.insert(pos,"c.r=1.0-c.r; ");
+        }
+        return compileShader(type,shader);
+    };
+    auto damageMasked=[&](GLenum type,const std::string& shader) {
+        return shader.find("#define DIRECT_COLOR 1")!=std::string::npos ?
+            compileShader(type,shader):damage(type,shader);
+    };
+    assert(pipe.init(ss_efb::fetch.api,im.copyVao,kCopyVs,damageMasked,linkProgram));
+    assert(pipe.one.withColor && (!pipe.two.id || pipe.two.withColor));
+    for (unsigned pf:{0u,1u}) {
+        a.copyPixFmt=b.copyPixFmt=pf;
+        glEnable(GL_DITHER);
+        compare({a,b},2,1);
+        assert(glIsEnabled(GL_DITHER));
+        glDisable(GL_DITHER);
+        compare({b},1,0);
+        assert(!glIsEnabled(GL_DITHER));
+    }
+    if (dither) glEnable(GL_DITHER);
+    pipe.destroy();
+    // Si ambas variantes alteran los píxeles, la ruta debe quedar desactivada.
+    assert(!pipe.init(ss_efb::fetch.api,im.copyVao,kCopyVs,damage,linkProgram));
+    assert(!pipe.one.id && !pipe.two.id);
+    // No enmascarar un error nuevo de GL con un segundo intento exitoso.
+    unsigned programs=0;
+    auto glError=[&](GLenum type,const std::string& shader) {
+        if (type==GL_FRAGMENT_SHADER && !programs++) glEnable(GLenum(0xffffffffu));
+        return compileShader(type,shader);
+    };
+    assert(!pipe.init(ss_efb::fetch.api,im.copyVao,kCopyVs,glError,linkProgram));
+    assert(programs==1 && !pipe.one.id && !pipe.two.id);
+    puts("OK 6.1 error previo, reintento de color, rechazo doble y restauración de dither");
     compare({a,b},0,0);
     t.init();
     for (unsigned route:{0,8,8,0}) {

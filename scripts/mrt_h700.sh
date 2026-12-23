@@ -61,8 +61,9 @@ if [[ $action == iniciar || $action == compilar ]]; then
     fi
     if [[ $flow_mode == 8 ]]; then
         grep -Fq 'ssDirecto.init' "$gx/gl_renderer.cpp" &&
+            grep -Fq '[ss-directo61]' "$gx/ss_efb_directo.h" &&
             grep -Fq 'ss_flujo::trial.mode==8' "$gx/host.cpp" ||
-            { echo 'Faltan los cambios del paso 6 en el runtime local.' >&2; exit 1; }
+            { echo 'Faltan los cambios del paso 6.1 en el runtime local.' >&2; exit 1; }
     fi
     bash scripts/compilar_aarch64.sh
     if [[ $action == compilar && $profile != flujo ]]; then exit 0; fi
@@ -114,8 +115,9 @@ if [[ $action == enviar || $action == compilar ]]; then
                 { echo "Falta el paso 5 en el ejecutable. Se conserva la versión de la consola." >&2; exit 1; }
         fi
         if [[ $flow_mode == 8 ]]; then
-            LC_ALL=C grep -aFq '[ss-directo-inicio]' "$file" && LC_ALL=C grep -aFq '[ss-directo] ruta=' "$file" ||
-                { echo "El ejecutable carece del paso 6. Se cancela el envío." >&2; exit 1; }
+            LC_ALL=C grep -aFq '[ss-directo-inicio]' "$file" && LC_ALL=C grep -aFq '[ss-directo] ruta=' "$file" &&
+                LC_ALL=C grep -aFq '[ss-directo61]' "$file" && LC_ALL=C grep -aFq 'rev=61' "$file" ||
+                { echo "El ejecutable carece del paso 6.1. Se cancela el envío." >&2; exit 1; }
         fi
         if [[ $action == compilar ]]; then echo "Flujo verificado en $file"; exit 0; fi
     fi

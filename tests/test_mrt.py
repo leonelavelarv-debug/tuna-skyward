@@ -170,7 +170,7 @@ exec sh -c "${script//\/userdata\/roms\/ports\/tunaskyward/$CARD}"
         self.env.write_bytes(initial)
         self.bin.write_bytes(self.bin.read_bytes()+b" [ss-flujo-inicio] [ss-flujo] [ss-flujo-cola] [ss-flujo-gpu]"
                              b" [ss-flujo-efb] [ss-reverb] [ss-gxhilo-inicio] [ss-freno] [ss-sinc] [ss-sinc-152]")
-        for marker in (b" [ss-directo-inicio]",b" [ss-directo] ruta="):
+        for marker in (b" [ss-directo-inicio]",b" [ss-directo] ruta=",b" [ss-directo61]",b" rev=61"):
             self.invoke("directo","enviar",success=False)
             self.assertEqual(self.env.read_bytes(),initial)
             self.bin.write_bytes(self.bin.read_bytes()+marker)

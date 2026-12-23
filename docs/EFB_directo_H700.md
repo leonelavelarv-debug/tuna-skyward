@@ -1,4 +1,12 @@
-# Paso 6 · Copias directas desde el EFB en la RG35XX H
+# Paso 6.1 · Copias directas desde el EFB en la RG35XX H
+
+## Qué cambió
+
+En la sesión del 22 de diciembre con la Mali-G31, la lectura del framebuffer pasó su prueba, pero la copia directa dio `prueba=0`. El paso 6 volvió a la copia habitual y produjo cero ciclos de comparación. Ese registro no permite identificar la causa ni medir una mejora.
+
+La revisión 6.1 distingue los errores de OpenGL anteriores a la prueba de los que ocurren durante ella. Primero ensaya `mascara`, con las escrituras de color al EFB desactivadas. Si el programa no compila, no enlaza o los píxeles difieren, puede probar `color`. Esta segunda variante vuelve a escribir en el EFB sus cuatro canales originales, sin tramado. Añade trabajo y puede ser más lenta. Un error de OpenGL durante la prueba invalida esa ruta.
+
+Ambas variantes se comprueban en texturas temporales de los dos tamaños de destino con y sin alfa opaco. La prueba lee también el origen para descartar cambios. Las líneas `[ss-directo61]` indican la etapa y, cuando hay una diferencia, la primera coordenada, el canal RGBA (0 a 3), el valor esperado y el obtenido. Un error marcado `etapa=previo` se produjo antes de la prueba. La decisión final figura en `[ss-directo-inicio]`.
 
 ## Qué se está probando
 
@@ -12,13 +20,13 @@ Dos copias se pueden enviar en un dibujo si son consecutivas, comparten formato,
 
 ## Instalación con PowerShell
 
-Usa la rama `perf/efb-directo-h700`, la instalación SOUP01 del paso 5, Docker Desktop con WSL y el juego cerrado. Si el equipo no resuelve el nombre `KNULLI`, usa la IPv4 de la consola en su lugar.
+Usa la rama `perf/efb-arm-h700`, la instalación SOUP01 del paso 6, Docker Desktop con WSL y el juego cerrado. Si el equipo no resuelve el nombre `KNULLI`, usa la IPv4 de la consola en su lugar.
 
 ```powershell
 wsl.exe --cd /mnt/c/tuna-skyward -e bash scripts/efb_directo_h700.sh iniciar KNULLI
 ```
 
-El instalador valida primero la copia local, guarda los originales que cambian en `respaldo-flujo-*`, compila de forma incremental y comprueba las marcas del paso 6 antes de enviar. SSH pide la contraseña de root. Anota el nombre del respaldo de la consola que imprime al terminar, en el formato `.flujo-XXXXXX`. Si se interrumpe solo el envío, usa `enviar` en lugar de `iniciar`.
+El instalador valida primero la copia local, guarda los originales que cambian en `respaldo-flujo-*`, compila de forma incremental y comprueba las marcas del paso 6.1 antes de enviar. SSH pide la contraseña de root. Anota el nombre del respaldo de la consola que imprime al terminar, en el formato `.flujo-XXXXXX`. Si se interrumpe solo el envío, usa `enviar` en lugar de `iniciar`.
 
 Mantiene los 17 valores del perfil medido, incluyendo resolución 100 %, FETCH, GXHILO, FRENO y reverberación. Sustituye la prueba anterior por una sola línea en `env.txt`.
 
@@ -30,19 +38,23 @@ El modo 8 deja desactivados el adelanto del paso 5, los índices directos del pa
 
 ## Medición
 
-1. Abre el juego desde Ports. Al arrancar se comprueban los canales, la orientación y el color de origen en texturas temporales. Si falla la prueba de una salida se usa la ruta habitual. Si solo falla la de dos salidas se mantienen las copias individuales.
-2. Espera a que termine la carga. Mantén cuatro minutos la misma cámara en la zona pesada. Evita abrir el menú durante este intervalo.
-3. Al terminar, gira la cámara, revisa brillo, transparencias, desenfoque y sombras. Prueba espada, sonido y una transición.
-4. Sal con Select + Start. Guarda `/userdata/roms/ports/tunaskyward/launcher.log` antes de otra sesión y lee el resultado en PowerShell.
+Abre el juego desde Ports. Espera a que aparezca el menú y ejecuta este comando en PowerShell con el juego abierto.
 
 ```powershell
 wsl.exe --cd /mnt/c/tuna-skyward -e bash scripts/efb_directo_h700.sh medir KNULLI
 ```
 
+1. Si aparece **EFB directo desactivado**, omite la prueba larga. Sal con Select + Start y guarda el registro. Si aún falta la línea de arranque, vuelve a medir en unos segundos.
+2. Si aparece **EFB directo validado**, mantén cuatro minutos la misma cámara en la zona pesada. Evita abrir el menú durante este intervalo. La validación confirma los píxeles. El rendimiento queda por medir.
+3. Gira la cámara, revisa brillo, transparencias, desenfoque y sombras. Prueba espada, sonido y una transición.
+4. Sal con Select + Start, repite el comando y guarda `/userdata/roms/ports/tunaskyward/launcher.log` antes de abrir el juego de nuevo.
+
 El programa imprime la ruta del registro temporal en WSL. En el registro, `[ss-flujo-inicio] modo=8` identifica el ensayo. Verifica también `[ss-directo-inicio]`.
 
 | Campo | Interpretación |
 | --- | --- |
+| `rev=61` | Se inició el binario con el diagnóstico nuevo. |
+| `variante` y `doble` | Programa elegido para una y dos salidas. Si solo falla el segundo, siguen disponibles las copias individuales. |
 | `api=ARM` o `api=EXT` | Variante de lectura del framebuffer seleccionada por el controlador. |
 | `prueba=1` | La ruta de una salida superó el control de píxeles en esta consola. |
 | `par=1` | La ruta de dos salidas también superó la prueba. |
