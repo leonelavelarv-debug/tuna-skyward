@@ -348,7 +348,18 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     postFxCases(im,r,src);
     xfbCases(im,r,src);
     csCases(im,r,src);
-    if (ss_flujo::requested()==8) directCases(im,r,src);
+    if (ss_flujo::requested()==10) {
+        auto& t=ss_flujo::trial;
+        t.init();
+        for (unsigned route:{0,11,11,0}) {
+            assert(t.mode==10 && t.route()==route && ss_prepara::measuring);
+            assert(!t.usesEfb() && !t.usesXfb() && !ss_flujo::narrow);
+            assert(ss_sinc::enabled.load()==(route==11));
+            t.w.eligible=1;
+            t.report();
+        }
+        puts("OK paso 8 ABBA, EFB y XFB habituales");
+    } else if (ss_flujo::requested()==8) directCases(im,r,src);
     else if (ss_flujo::requested()!=9) flowCases(im,r,src);
     glDeleteBuffers(8,im.eyeUbos);
 }

@@ -2,6 +2,7 @@
 # WSL, KNULLI y una instalación SOUP01 existente. El juego se inicia desde Ports.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+invocation_dir=$PWD
 cd "$root"
 profile=mrt
 if [[ ${1:-} == cs || ${1:-} == flujo ]]; then profile=$1; shift; fi
@@ -9,6 +10,7 @@ flow_mode=5
 if [[ ${1:-} == sinc ]]; then profile=flujo; flow_mode=6; shift; fi
 if [[ ${1:-} == directo ]]; then profile=flujo; flow_mode=8; shift; fi
 if [[ ${1:-} == salida ]]; then profile=flujo; flow_mode=9; shift; fi
+if [[ ${1:-} == preparacion ]]; then profile=flujo; flow_mode=10; shift; fi
 action=${1:-iniciar}
 ip=${2:-KNULLI}
 export WS=${WS:-/mnt/c/tuna-kart/third_party/wiicompiled-tuna}
@@ -39,6 +41,7 @@ if [[ $action == iniciar || $action == compilar ]]; then
         if [[ $flow_mode == 6 ]]; then options+=(--sincronia); fi
         if [[ $flow_mode == 8 ]]; then options+=(--directo); fi
         if [[ $flow_mode == 9 ]]; then options+=(--salida); fi
+        if [[ $flow_mode == 10 ]]; then options+=(--preparacion); fi
         python3 tools/runtime/actualizar_flujo.py "$WS" "${options[@]}"
     else
         python3 tools/runtime/actualizar_mrt.py "$WS"
@@ -73,6 +76,12 @@ if [[ $action == iniciar || $action == compilar ]]; then
             grep -Fq 'bool usesXfb()' "$gx/ss_flujo.h" ||
             { echo 'Falta la integración de salida del paso 7.' >&2; exit 1; }
     fi
+    if [[ $flow_mode == 10 ]]; then
+        grep -q ssPublishedNs "$gx/gx_record.h" && grep -q ssPublishedNs "$gx/gx_recorder.cpp" &&
+        grep -q 'ss_prepara::window.report' "$gx/host.cpp" &&
+        grep -q 'ss_prepara::window.take' "$gx/gl_renderer.cpp" ||
+            { echo "Falta la integración de preparación del paso 8."; exit 1; }
+    fi
     bash scripts/compilar_aarch64.sh
     if [[ $action == compilar && $profile != flujo ]]; then exit 0; fi
     if [[ $action == iniciar ]]; then action=enviar; fi
@@ -85,11 +94,21 @@ connect_console() {
         "root@$ip" "$@"
 }
 if [[ $action == medir ]]; then
-    log=$(mktemp "${TMPDIR:-/tmp}/tuna-mrt.XXXXXX")
-    connect_console 'cat /userdata/roms/ports/tunaskyward/launcher.log' > "$log"
+    if [[ $flow_mode == 10 ]]; then
+        log=$(mktemp "$invocation_dir/launcher_paso8_XXXXXXXX.log")
+    else
+        log=$(mktemp "${TMPDIR:-/tmp}/tuna-mrt.XXXXXX")
+    fi
+    if ! connect_console 'cat /userdata/roms/ports/tunaskyward/launcher.log' > "$log" || [[ ! -s $log ]]; then
+        rm -f -- "$log"
+        echo 'No se pudo obtener el registro. Comprueba la IP, SSH y el arranque desde Ports.' >&2
+        exit 1
+    fi
     echo "Registro local guardado en $log"
     if [[ $profile == flujo ]]; then
-        if [[ $flow_mode == 9 ]]; then
+        if [[ $flow_mode == 10 ]]; then
+            python3 tools/analizar_preparacion.py "$log"
+        elif [[ $flow_mode == 9 ]]; then
             python3 tools/analizar_flujo.py "$log" --salida
         elif [[ $flow_mode == 8 ]]; then
             python3 tools/analizar_flujo.py "$log" --directo
@@ -134,6 +153,11 @@ if [[ $action == enviar || $action == compilar ]]; then
                 LC_ALL=C grep -aFq '[ss-salida] paso=' "$file" ||
                 { echo "No se detectó el paso 7 en el ejecutable. Se conserva la versión instalada." >&2; exit 1; }
         fi
+        if [[ $flow_mode == 10 ]]; then
+            LC_ALL=C grep -aFq '[ss-prepara-inicio] rev=8' "$file" &&
+                LC_ALL=C grep -aFq '[ss-prepara] paso=' "$file" ||
+                { echo "Falta el paso 8 en el ejecutable. Se conserva la instalación."; exit 1; }
+        fi
         if [[ $action == compilar ]]; then echo "Flujo verificado en $file"; exit 0; fi
     fi
     hash=$(sha256sum "$file" | cut -d' ' -f1)
@@ -169,7 +193,7 @@ elif [ "$profile" = flujo ]; then
         cat > "$dir/nuevo"
         echo "$hash  $dir/nuevo" | sha256sum -c -
         sed -E "/^TUNA_(PROFILE|SYNC_LAG|SS_(LOTES|MENU|TILES|POST|FILA|PRESENTA|POSTFX|REGISTRO|Z2|FETCH|VBO|REGION|PACK24|RES|GXHILO|FRENO|REVERB|GPUTIEMPO|DLCONFIA|MRT|CS|COLA|XFB|FLUJO))=/d" env.txt > "$dir/config"
-        if [ "$flow_mode" = 6 ] || [ "$flow_mode" = 8 ] || [ "$flow_mode" = 9 ]; then
+        if [ "$flow_mode" = 6 ] || [ "$flow_mode" = 8 ] || [ "$flow_mode" = 9 ] || [ "$flow_mode" = 10 ]; then
             sed -E "/^TUNA_(UPLOAD_WORKER|CUT_AT_COPY|SYNC)=0[[:space:]]*$/d" "$dir/config" > "$dir/perfil"
             mv "$dir/perfil" "$dir/config"
         fi

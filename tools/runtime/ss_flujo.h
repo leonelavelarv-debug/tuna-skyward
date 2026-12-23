@@ -1,6 +1,7 @@
 #pragma once
 #include "ss_cs.h"
 #include "ss_sincronia.h"
+#include "ss_prepara.h"
 #include <atomic>
 #include <utility>
 
@@ -41,8 +42,9 @@ inline bool equals(const char* k,const char* v) {
 }
 inline unsigned requested() {
     const char* p=std::getenv("TUNA_SS_FLUJO");
-    if (!p || *p<'1' || *p>'9' || p[1]) return 0;
-    if (*p>='6' && (equals("TUNA_UPLOAD_WORKER","0") || equals("TUNA_CUT_AT_COPY","0") ||
+    const bool prep=p && !std::strcmp(p,"10");
+    if (!prep && (!p || *p<'1' || *p>'9' || p[1])) return 0;
+    if ((prep || *p>='6') && (equals("TUNA_UPLOAD_WORKER","0") || equals("TUNA_CUT_AT_COPY","0") ||
                      !equals("TUNA_SS_MENU","3"))) return 0;
     if (!equals("TUNA_SS_PRESENTA","1") || !equals("TUNA_SS_VBO","1") ||
         !equals("TUNA_SS_FILA","1") || !equals("TUNA_SS_TILES","1") ||
@@ -55,7 +57,7 @@ inline unsigned requested() {
         const char* a=std::getenv(k);
         if (a && std::strcmp(a,"0")) return 0;
     }
-    return unsigned(*p-'0');
+    return prep ? 10u : unsigned(*p-'0');
 }
 struct Window {
     uint64_t render=0, cpu=0, copy=0, thread=0, prepare=0, overlap=0, ready=0, fence=0;
@@ -75,6 +77,7 @@ struct Trial {
         constexpr unsigned seq[]={0,1,3,2,2,3,1,0};
         // El control y cada variante ocupan dos posiciones simétricas.
         constexpr unsigned output[]={0,10,8,9,9,8,10,0};
+        if (mode==10) return step==1 || step==2 ? 11 : 0;
         if (mode==9) return output[step];
         if (mode==8) return step==1 || step==2 ? 8 : 0;
         if (mode==7) return 6;
@@ -93,7 +96,9 @@ struct Trial {
         gate.close();
         mode=requested();
         ss_sinc::stats={};
-        ss_sinc::enabled.store(route()==6);
+        ss_prepara::window={};
+        ss_prepara::measuring.store(mode==10);
+        ss_sinc::enabled.store(route()==6 || route()==11);
         narrow.store(route()==3);
         if (std::getenv("TUNA_SS_FLUJO"))
             port_log("[ss-flujo-inicio] modo=%u",mode);
@@ -151,9 +156,9 @@ struct Trial {
             port_log("[ss-directo] ruta=%u cuadros=%u candidatas=%u directas=%u pares=%u frias=%u",
                      route(),w.frames,w.targets,w.direct,w.pairs,w.cold);
         if (syncTrial()) ss_sinc::stats.report(route());
-        if ((mode==4 || mode==5 || mode==6 || mode==8 || mode==9) && w.eligible)
+        if ((mode==4 || mode==5 || mode==6 || mode==8 || mode==9 || mode==10) && w.eligible)
             step=(step+1)%((mode==4 || mode==9) ? 8 : 4);
-        ss_sinc::enabled.store(route()==6);
+        ss_sinc::enabled.store(route()==6 || route()==11);
         narrow.store(route()==3);
         w={};
     }

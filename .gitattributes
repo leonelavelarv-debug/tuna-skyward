@@ -9,3 +9,5 @@ tools/runtime/ss_sincronia.h text eol=lf
 scripts/efb_directo_h700.sh text eol=lf
 scripts/salida_h700.sh text eol=lf
 tools/runtime/ss_efb_directo.h text eol=lf
+scripts/preparacion_h700.sh text eol=lf
+tools/runtime/ss_prepara.h text eol=lf

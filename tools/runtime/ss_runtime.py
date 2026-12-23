@@ -1683,6 +1683,14 @@ def patch_present(src, work, patched):
                         files = actualizar_flujo.efb_directo.patch(files)
                         try:
                             files = actualizar_flujo.salida.patch(files)
+                            if 'gx_record.h' in patched:
+                                try:
+                                    files = actualizar_flujo.preparacion.patch(
+                                        {**files, 'gx_record.h':patched['gx_record.h']})
+                                    for key in ('gx_record.h', 'gx_recorder.cpp'):
+                                        patched[key] = files[key]
+                                except ValueError as exc:
+                                    print("AVISO de preparación del paso 8", exc)
                         except ValueError as exc:
                             print("AVISO de salida del paso 7", exc)
                     except ValueError as exc:
@@ -1734,7 +1742,7 @@ def patch_tuna_gx_alpha(dst_rt, ws):
     shutil.copytree(src, dst, dirs_exist_ok=True)
     work = patch_present(src, work, patched)
     _wr(os.path.join(dst, "src", "gl_renderer.cpp"), work)
-    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_cs.h", "ss_flujo.h", "ss_sincronia.h", "ss_efb_directo.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
+    for header in ("ss_textures.h", "ss_upload.h", "ss_efb.h", "ss_mesh.h", "ss_stream.h", "ss_render.h", "ss_copies.h", "ss_menu.h", "ss_present.h", "ss_postfx.h", "ss_record.h", "ss_z2.h", "ss_mrt.h", "ss_cs.h", "ss_flujo.h", "ss_prepara.h", "ss_sincronia.h", "ss_efb_directo.h", "ss_vbo.h", "ss_vbo_gles.h", "ss_region.h", "ss_pack24.h", "ss_xfb.h"):
         shutil.copyfile(os.path.join(os.path.dirname(__file__), header), os.path.join(dst, "src", header))
     for filename, code in patched.items():
         _wr(os.path.join(dst, "src", filename), code)

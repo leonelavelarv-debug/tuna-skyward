@@ -317,6 +317,14 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
+### Paso 8 · Preparación de cuadros GX en H700
+
+La [guía de preparación](docs/Preparacion_H700.md) describe el ensayo de
+`TUNA_SS_FLUJO=10`. Compara el perfil habitual con la preparación anticipada
+y la reutilización de estados. Mantiene el freno de un cuadro, la resolución
+al 100 % y las rutas habituales de EFB y XFB. Usa el script
+`scripts/preparacion_h700.sh` para instalar, medir y volver al perfil diario.
+
 ### Paso 7 · Presentación y copias EFB en H700
 
 La [guía de salida](docs/Salida_H700.md) resume los 39 ciclos del paso 6.1
