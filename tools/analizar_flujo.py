@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pasos 4 a 8. Lectura y validación de ventanas de rendimiento."""
+"""Pasos 4 a 9. Lectura y validación de ventanas de rendimiento."""
 from statistics import median
 from math import isfinite
 from pathlib import Path
@@ -11,7 +11,7 @@ DIRECT=(0,3,3,0)
 SYNC=(0,6,6,0)
 EFB=(0,8,8,0)
 OUTPUT=(0,10,8,9,9,8,10,0)
-SEQUENCES={4:SEQ,5:DIRECT,6:SYNC,8:EFB,9:OUTPUT,10:(0,11,11,0)}
+SEQUENCES={4:SEQ,5:DIRECT,6:SYNC,8:EFB,9:OUTPUT,10:(0,11,11,0),11:(0,12,12,0)}
 SYNC_TIMES=('copia_ms','previo_ms','antes_ms','cola_ms','pedido_listo_ms','tarde_ms')
 PHASES={'fbo_ms':'FBO','invalidar_ms':'invalidación','estado_ms':'estado',
         'uniformes_ms':'uniformes','texturas_ms':'texturas','dibujo_ms':'dibujo'}
@@ -34,7 +34,7 @@ def parse(lines,boot=None):
             good=re.search(r'\bapi=(ARM|EXT)\b',line) and re.search(r'\bprueba=1\b',line)
             seen.add('directo-ok' if good else 'directo-fallo')
             if re.search(r'\bpar=1\b',line): seen.add('directo-par')
-        for flag in ('[ss-gxhilo-inicio]','[ss-freno]','[ss-flujo-inicio] modo=4','[ss-flujo-inicio] modo=5','[ss-flujo-inicio] modo=6','[ss-flujo-inicio] modo=8','[ss-flujo-inicio] modo=9','[ss-flujo-inicio] modo=10',
+        for flag in ('[ss-gxhilo-inicio]','[ss-freno]','[ss-flujo-inicio] modo=4','[ss-flujo-inicio] modo=5','[ss-flujo-inicio] modo=6','[ss-flujo-inicio] modo=8','[ss-flujo-inicio] modo=9','[ss-flujo-inicio] modo=10','[ss-flujo-inicio] modo=11',
                      '[ss-fetch-inicio]', '[ss-fila] modo=1 ruta=1'):
             if flag not in line: continue
             if flag.startswith('[ss-flujo-inicio]') and not re.search(re.escape(flag)+r'(?=\s|$)',line): continue
@@ -42,7 +42,7 @@ def parse(lines,boot=None):
             if flag=='[ss-freno]' and '1 cuadro(s)' not in line: continue
             seen.add(flag)
         match=re.search(r'\[ss-([a-z0-9-]+)\]',line)
-        if not match or match[1] not in (*TAGS,'flujo-efb','sinc','sinc-152','directo','salida','prepara'): continue
+        if not match or match[1] not in (*TAGS,'flujo-efb','sinc','sinc-152','directo','salida','prepara','datos'): continue
         key=match[1]
         if key=='presenta': current.append({})
         if current:
@@ -54,7 +54,7 @@ def valid_window(row,pos,trial=4):
     p,f,q,g,v=[row[x] for x in TAGS]
     n=f['cuadros']
     seq=SEQUENCES[trial]
-    dur=(4.8,6.0) if trial in (8,9,10) else (9,12)
+    dur=(4.8,6.0) if trial in (8,9,10,11) else (9,12)
     if ('duplicate' in row or f['paso']!=pos or f['ruta']!=seq[pos] or f['modo']!=trial or
         n<1 or f['grabados']<=0 or not .90*n<=f['aptos']<=n or f['copias']<f['aptos'] or
         f['rotadas']!=(f['copias'] if seq[pos]==2 else 0) or f['fallos'] or g['fallos'] or
@@ -67,7 +67,7 @@ def valid_window(row,pos,trial=4):
         not 0<=g['terminadas']<=g['pendientes']<=g['sondas'] or
         q['solape_ms']>q['preparar_ms']+.002):
         return False
-    if trial in (5,6,8,9,10):
+    if trial in (5,6,8,9,10,11):
         e=row['flujo-efb']
         if (e['cuadros']!=n or not 0<=e['con_fila']<=n or e['aciertos']<0 or
             e['color']<f['copias'] or e['color_ms']<=0 or q['permisos'] or
@@ -144,7 +144,7 @@ def summary(rows):
                 native=total('flujo','i16_directos')/n, ahead=total('flujo-cola','permisos'),rotated=total('flujo','rotadas'),
                 probes=total('flujo-gpu','sondas'),pending=total('flujo-gpu','pendientes'),
                 complete=total('flujo-gpu','terminadas'))
-    if all(w['flujo']['modo'] in (5,6,8,9,10) for w in rows):
+    if all(w['flujo']['modo'] in (5,6,8,9,10,11) for w in rows):
         result.update(row=total('flujo-efb','con_fila')/n,hits=total('flujo-efb','aciertos')/n,
                       colors=total('flujo-efb','color')/n,
                       color_ms=sum(w['flujo-efb']['color_ms']*w['flujo']['cuadros'] for w in rows)/n)

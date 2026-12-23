@@ -195,12 +195,14 @@ static void flowQueueCases() {
 
 #include "sincronia_cases.inc"
 #include "preparacion_cases.inc"
+#include "datos_cases.inc"
 
 int main() {
     queueCases();
     flowQueueCases();
     syncCases();
     preparaCases();
+    dataCases();
     for (unsigned kind:{0x80,0x88,0x90,0x98,0xa0,0xa8,0xb0,0xb8}) {
         Builder wide{},fast{};
         fast.ssNarrow=true;

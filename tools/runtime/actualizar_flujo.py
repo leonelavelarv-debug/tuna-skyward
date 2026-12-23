@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Actualiza SOUP01 hasta el paso 8 sin regenerar el runtime."""
+"""Actualiza SOUP01 hasta el paso 9 sin regenerar el runtime."""
 import hashlib
 import os
 import sys
 import tempfile
 from pathlib import Path
 if __package__:
-    from . import sincronia, efb_directo, salida, preparacion
+    from . import sincronia, efb_directo, salida, preparacion, datos
 else:
-    import sincronia, efb_directo, salida, preparacion
+    import sincronia, efb_directo, salida, preparacion, datos
 
 INC='#include "ss_cs.h"'
 ADD=INC+'\n#include "ss_flujo.h"'
@@ -198,16 +198,18 @@ def patch(files):
         out[name]=src
     return out
 
-def update(workspace,paso5=False,paso6=False,paso7=False,paso8=False):
+def update(workspace,paso5=False,paso6=False,paso7=False,paso8=False,paso9=False):
     ws=Path(workspace).resolve(strict=True)
     root=ws/'runtime-skyward-soup01'
     dst=root/'tuna_gx'/'src'
-    if not (dst/'ss_cs.h').is_file() or dst.resolve()!=dst or any((dst/n).is_symlink() for n in [*EDITS,*PREVIOUS,*sincronia.EDITS,'gx_record.h','ss_prepara.h','ss_sincronia.h','ss_efb_directo.h']):
+    if not (dst/'ss_cs.h').is_file() or dst.resolve()!=dst or any((dst/n).is_symlink() for n in [*EDITS,*PREVIOUS,*sincronia.EDITS,'gx_record.h','ss_prepara.h','ss_datos.h','ss_sincronia.h','ss_efb_directo.h']):
         raise ValueError('Se requiere la copia local del paso 3 en runtime-skyward-soup01/tuna_gx/src.')
     before={name:(dst/name).read_bytes() for name in EDITS}
     installed7=b'[ss-salida-inicio]' in before['host.cpp'] or b'ssFlow.usesEfb(' in before['gl_renderer.cpp']
     installed8=any(b'ss_prepara::' in s for s in before.values())
-    paso8=paso8 or installed8
+    installed9=any(b'ss_datos::' in s for s in before.values())
+    paso9=paso9 or installed9
+    paso8=paso8 or installed8 or paso9
     paso7=paso7 or installed7 or paso8
     if paso8:
         before['gx_record.h']=(dst/'gx_record.h').read_bytes()
@@ -221,6 +223,8 @@ def update(workspace,paso5=False,paso6=False,paso7=False,paso8=False):
     if paso5:
         before['gx_recorder.cpp']=(dst/'gx_recorder.cpp').read_bytes()
     original={n:src.decode().replace('\r\n','\n') for n,src in before.items()}
+    if installed9:
+        original=datos.patch(original,reverse=True)
     if installed8:
         original=preparacion.patch(original,reverse=True)
     if installed7:
@@ -245,13 +249,15 @@ def update(workspace,paso5=False,paso6=False,paso7=False,paso8=False):
         changed=salida.patch(changed)
     if paso8:
         changed=preparacion.patch(changed)
+    if paso9:
+        changed=datos.patch(changed)
     result={n:(s.replace('\n','\r\n') if b'\r\n' in before[n] else s).encode() for n,s in changed.items()}
-    headers={**PREVIOUS,'ss_sincronia.h':None,'ss_prepara.h':None}
+    headers={**PREVIOUS,'ss_sincronia.h':None,'ss_prepara.h':None,'ss_datos.h':None}
     if paso6:
         headers['ss_efb_directo.h']='678eb87b1ae76c5c443d48b4a640abbe28b5f96965be58d7ebbb7a9c5c316938'
     for name,expected in headers.items():
         header=Path(__file__).with_name(name).read_bytes().replace(b'\r\n',b'\n')
-        if not (dst/name).exists() and name in ('ss_flujo.h','ss_sincronia.h','ss_efb_directo.h','ss_prepara.h'):
+        if not (dst/name).exists() and name in ('ss_flujo.h','ss_sincronia.h','ss_efb_directo.h','ss_prepara.h','ss_datos.h'):
             result[name]=header
             continue
         before[name]=(dst/name).read_bytes()
@@ -260,6 +266,7 @@ def update(workspace,paso5=False,paso6=False,paso7=False,paso8=False):
             result[name]=before[name]
         elif (hashlib.sha256(old).hexdigest()==expected or
               (name=='ss_flujo.h' and hashlib.sha256(old).hexdigest() in (
+                  'ea6ca967089e9dde84cc67be1a05f78d9b1863db88fea12e44979132f0a4195d',
                   '202a66e4d7469a5355661ef8a5c20f123052d558f3fbc89b22100e432722edd5',
                   '8b0b040e02b46ea74566c8010acf14702bf181d9d7f1c4a2022d8b9a653c932c',
                   '981708ac24a3e0c9fb88da57ad342b2c0d00400cff0509d7d138d7b1c3f6b5d9',
@@ -293,6 +300,6 @@ def update(workspace,paso5=False,paso6=False,paso7=False,paso8=False):
 
 if __name__=='__main__':
     try:
-        update(sys.argv[1],'--sincronia' in sys.argv[2:],'--directo' in sys.argv[2:],'--salida' in sys.argv[2:],'--preparacion' in sys.argv[2:])
+        update(sys.argv[1],'--sincronia' in sys.argv[2:],'--directo' in sys.argv[2:],'--salida' in sys.argv[2:],'--preparacion' in sys.argv[2:],'--datos' in sys.argv[2:])
     except (ValueError,OSError) as exc:
         sys.exit(f'Actualización cancelada. {exc}')

@@ -1,3 +1,4 @@
+#include "datos_gles.inc"
 extern "C" int64_t port_host_time_ns() {
     using namespace std::chrono;
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -348,7 +349,8 @@ static void replayCases(Renderer::Impl& im,Renderer& r,EfbTarget& src) {
     postFxCases(im,r,src);
     xfbCases(im,r,src);
     csCases(im,r,src);
-    if (ss_flujo::requested()==10) {
+    if (ss_flujo::requested()==11) datosGles();
+    else if (ss_flujo::requested()==10) {
         auto& t=ss_flujo::trial;
         t.init();
         for (unsigned route:{0,11,11,0}) {

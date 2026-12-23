@@ -14,9 +14,9 @@ COUNTS = ('cuadros','rapidos','intentos','usados','invalidos','bp','tex','xf','e
 REQUIRED = {'[ss-gxhilo-inicio]','[ss-freno]','[ss-fetch-inicio]',
             '[ss-fila] modo=1 ruta=1','[ss-flujo-inicio] modo=10'}
 
-def valid(row, pos):
+def valid(row, pos, trial=10):
     try:
-        if not base.valid_window(row,pos,10):
+        if not base.valid_window(row,pos,trial):
             return False
         p,f,q,d,e=(row[tag] for tag in ('presenta','flujo','flujo-cola','prepara','flujo-efb'))
         n=f['cuadros']
@@ -44,13 +44,13 @@ def valid(row, pos):
     except (KeyError,TypeError,ValueError,OverflowError,ZeroDivisionError):
         return False
 
-def pairs(rows):
+def pairs(rows,check=valid):
     for i in range(len(rows)-1):
         first,second=rows[i:i+2]
         start=first.get('flujo',{}).get('paso')
         if start not in (0,2):
             continue
-        if not valid(first,int(start)) or not valid(second,int(start)+1):
+        if not check(first,int(start)) or not check(second,int(start)+1):
             continue
         try:
             metrics=[([w['vbo'][k] for w in (first,second)],1.05) for k in ('lotes','indices')]

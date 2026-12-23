@@ -317,6 +317,14 @@ dibujo. Con el juego cerrado, ejecuta en WSL `bash scripts/cs_h700.sh iniciar`.
 Después del recorrido, sal del juego y ejecuta `bash scripts/cs_h700.sh medir`.
 El instalador desactiva MRT y LOTES para aislar la comparación.
 
+### Paso 9 · Datos de vértices y píxeles en H700
+
+El [ensayo de datos de GPU](docs/Datos_H700.md) mide si separar los estados
+de cada etapa y reducir los identificadores por vértice a 16 bits mejora
+los FPS reales. En WSL, `bash scripts/datos_h700.sh iniciar KNULLI` aplica
+el perfil de 17 ajustes con `TUNA_SS_FLUJO=11`. Usa la IPv4 si falla el
+nombre de la consola. El modo diario conserva la ruta habitual.
+
 ### Paso 8 · Preparación de cuadros GX en H700
 
 La [guía de preparación](docs/Preparacion_H700.md) describe el ensayo de

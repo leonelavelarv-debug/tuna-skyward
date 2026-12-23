@@ -11,3 +11,5 @@ scripts/salida_h700.sh text eol=lf
 tools/runtime/ss_efb_directo.h text eol=lf
 scripts/preparacion_h700.sh text eol=lf
 tools/runtime/ss_prepara.h text eol=lf
+scripts/datos_h700.sh text eol=lf
+tools/runtime/ss_datos.h text eol=lf
